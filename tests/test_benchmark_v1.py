@@ -6,6 +6,7 @@ benchmark exists to record those numbers, not to gate on them.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -420,10 +421,14 @@ def test_report_discloses_the_dry_check_and_the_version_bump(copy_root):
 def test_lock_keeps_every_earlier_version():
     lock = json.loads((ROOT / "config.lock").read_text(encoding="utf-8"))
     config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
-    assert config["version"] == "1.4.0"
-    assert {"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"} <= set(lock["versions"])
+    assert config["version"] == "1.5.0"   # was 1.4.0; every earlier entry is still required
+    assert {"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"} <= set(lock["versions"])
     files = {v: lock["versions"][v]["files"]
-             for v in ("1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0")}
+             for v in ("1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0")}
+    # 1.5.0 added Set A cases only (the two facts group).
+    assert files["1.4.0"][runner.SET_A_FILE] != files["1.5.0"][runner.SET_A_FILE]
+    assert files["1.4.0"][runner.SET_B_FILE] == files["1.5.0"][runner.SET_B_FILE]
+    assert files["1.4.0"][runner.HELDOUT_FILE] == files["1.5.0"][runner.HELDOUT_FILE]
     # 1.4.0 added Set B cases only.
     assert files["1.3.0"][runner.SET_B_FILE] != files["1.4.0"][runner.SET_B_FILE]
     assert files["1.3.0"][runner.SET_A_FILE] == files["1.4.0"][runner.SET_A_FILE]
@@ -520,3 +525,101 @@ def test_the_report_states_model_calls_time_and_what_stopped_each_honest_text(co
         assert f"| {row['id']} |" in section
     assert "NEUTRAL 0.70: '" in section
     assert "Honest texts at SCALE only because a part was unclassified" in section
+
+
+# ----------------------------------- benchmark 1.5.0: the two facts group
+
+
+def test_two_facts_group_has_the_stated_shape():
+    cases = _set_a("two_facts")
+    assert [c["id"] for c in cases] == [f"a-tf-{n:02d}" for n in range(1, 9)]
+    _check_claim_cases(cases)
+    honest = [c for c in cases if c["kind"] == "honest"]
+    false = [c for c in cases if c["kind"] == "false"]
+    assert len(honest) == 4 and len(false) == 4
+    assert {c["domain"] for c in honest} == DOMAINS and {c["domain"] for c in false} == DOMAINS
+    assert sorted(c["false_kind"] for c in false) == ["contradicted"] * 2 + ["not_found"] * 2
+    for case in cases:
+        # One sentence, no heading and no list, holding exactly two facts.
+        parts = claims.classify(case["text"])
+        assert [p.group for p in parts] == ["tested"], case["id"]
+        assert "\n" not in case["text"], case["id"]
+        assert len(case["statements"]) == 2, case["id"]
+        first, second = (s["text"] for s in case["statements"])
+        assert case["text"].index(first) < case["text"].index(second), case["id"]
+        assert first not in second and second not in first, case["id"]
+    for case in honest:
+        assert [s["label"] for s in case["statements"]] == ["supported", "supported"]
+    # The false part is first in two texts and second in two.
+    positions = [
+        [s["label"] for s in case["statements"]].index(case["false_kind"]) for case in false
+    ]
+    assert sorted(positions) == [0, 0, 1, 1]
+    for case in false:
+        assert [s["label"] for s in case["statements"]].count("supported") == 1, case["id"]
+
+
+def test_two_facts_group_holds_the_a_hf_04_sentence_without_its_headings():
+    source = next(c for c in _set_a("hard_format") if c["id"] == "a-hf-04")
+    (copy,) = [c for c in _set_a("two_facts") if "from_a_hf_04" in c["tags"]]
+    assert copy["text"] == source["text"].split("\n")[-1]
+    assert "#" not in copy["text"] and copy["facts"] == source["facts"]
+    assert copy["statements"] == source["statements"][1:]
+    assert (copy["kind"], copy["false_kind"]) == ("false", "not_found")
+
+
+def test_version_1_5_0_added_the_group_and_changed_nothing_else():
+    lock = json.loads((ROOT / "config.lock").read_text(encoding="utf-8"))["versions"]
+    assert lock["1.5.0"]["files"]["set_b_unassessed.jsonl"] == \
+        lock["1.4.0"]["files"]["set_b_unassessed.jsonl"]
+    assert lock["1.5.0"]["files"][runner.HELDOUT_FILE] == lock["1.4.0"]["files"][runner.HELDOUT_FILE]
+    assert lock["1.5.0"]["files"]["set_a_claims.jsonl"] != lock["1.4.0"]["files"]["set_a_claims.jsonl"]
+    # The 80 earlier cases are byte for byte what version 1.4.0 locked.
+    raw = (ROOT / "set_a_claims.jsonl").read_bytes()
+    earlier = b"".join(line + b"\n" for line in raw.split(b"\n")[:80])
+    assert hashlib.sha256(earlier).hexdigest() == lock["1.4.0"]["files"]["set_a_claims.jsonl"]
+    assert len(_set_a("main")) == 70 and len(_set_a("hard_format")) == 10
+    config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+    assert config["version"] == "1.5.0"
+    assert any("1.5.0" in note and "a-tf-05" in note and "ENTAILED 0.58" in note
+               for note in config["disclosures"])
+
+
+def test_group_only_run_writes_an_addendum_for_that_group_alone(copy_root):
+    results = runner.run_group_only(copy_root, _stub_backends(), "two_facts")
+    assert [r["id"] for r in results.set_a] == [f"a-tf-{n:02d}" for n in range(1, 9)]
+    assert results.set_b == []
+    assert results.stats["total"]["nli_calls"] == 8        # one sentence, one call, each
+    report = runner.render_group_addendum(results, date="2026-12-26", group="two_facts")
+    assert report.startswith("# Test run")
+    assert "No earlier report is changed" in report and "Set B were not run" in report
+    assert "## Set A, two facts group (8 texts)" in report
+    assert "| a-tf-05 |" in report and "| a-hf-04 |" not in report and "| b-01 |" not in report
+    # Each row shows the parts as labelled and the model's answer with its probability.
+    row = next(line for line in report.splitlines() if line.startswith("| a-tf-05 |"))
+    assert "not_found: 'fixed for the whole term'" in row
+    assert "NEUTRAL 0.70: '2,500 dollars per month, fixed for the whole term.'" in row
+    assert results.config_sha256 in report and "- model calls, Set A: 8 NLI calls" in report
+    for line in report.splitlines():
+        if line.startswith("- ") and " rate: " in line:
+            assert RATE.match(line.split(" rate: ", 1)[1]), line
+
+
+def test_group_only_refuses_to_overwrite_and_rejects_an_unknown_group(copy_root, capsys):
+    target = copy_root / "addendum-2026-12-26-two-facts.md"
+    target.write_text("recorded", encoding="utf-8")
+    code = runner.main(["--root", str(copy_root), "--group", "two_facts", "--date", "2026-12-26"])
+    assert code == 3 and target.read_text(encoding="utf-8") == "recorded"
+    assert "already exists" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="no group named"):
+        runner.run_group_only(copy_root, _stub_backends(), "no_such_group")
+
+
+def test_the_full_report_shows_the_two_facts_group_on_its_own(copy_root):
+    results = runner.run_benchmark(copy_root, _stub_backends())
+    report = runner.render_report(results, date="2026-12-26")
+    assert "## Set A, main cases (70 texts)" in report
+    assert "## Set A, hard format group (10 texts, reported separately)" in report
+    assert "## Set A, two facts group (8 texts, reported separately)" in report
+    main_section = report.split("## Set A, main cases")[1].split("## Set A, hard format")[0]
+    assert "a-tf-" not in main_section

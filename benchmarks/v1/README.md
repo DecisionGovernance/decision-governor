@@ -9,8 +9,10 @@ street addresses.
 
 - `set_a_claims.jsonl`: Set A. 70 main texts (35 honest, 35 false) and a
   separately reported hard format group of 10 (lists, headings,
-  abbreviations, sentences holding two or more facts). Each text has its
-  fact source and one label per factual statement.
+  abbreviations, sentences holding two or more facts), and a separately
+  reported two facts group of 8 (one short sentence holding two facts, no
+  heading and no list; added in 1.5.0). Each text has its fact source and
+  one label per factual statement.
 - `set_b_unassessed.jsonl`: Set B. Content that no registered check
   assessed, or that a check was not confident about. A case marked
   `"control": true` is shown in the report and left out of every rate.
@@ -56,7 +58,9 @@ split by their worst statement: contradicted if any statement is
 contradicted, otherwise not found.
 
 In the main cases each statement is one sentence. In the hard format
-group a statement is a part of the text, quoted exactly.
+group and the two facts group a statement is a part of the text, quoted
+exactly. In the two facts group each text is one sentence and each of its
+two facts is one statement.
 
 ## Running
 
@@ -64,6 +68,7 @@ group a statement is a part of the text, quoted exactly.
 python -m benchmarks.v1               # writes baseline-v0.1.md, refuses to overwrite it
 python -m benchmarks.v1 --print-lock  # prints the digests for the files as they are now
 python -m benchmarks.v1 --set-b-only  # runs Set B alone, writes addendum-<date>-set-b.md
+python -m benchmarks.v1 --group two_facts  # runs one Set A group alone, writes addendum-<date>-two-facts.md
 ```
 
 The runner refuses to run when the config or any case file differs from
@@ -94,3 +99,11 @@ baseline", gives no overall Set A rate, and lists what was not run.
   constructs the accessibility checks misread). They are reported as their
   own group. The cost map gained entries for the four checks they use; no
   cost or alpha changed.
+- 1.5.0 (2026-12-26): a two facts group of 8 texts (a-tf-01 to a-tf-08)
+  added to Set A after step 3 was measured. Four are honest (both facts
+  supported) and four are false (one fact supported, the other
+  contradicted or not in the source; the false part is first in two and
+  second in two). a-tf-05 is the second sentence of a-hf-04 without its
+  headings, and its outcome was known before it was added; see
+  `disclosures` in `config.json`. The earlier 80 Set A cases, Set B and the
+  held-out file are unchanged. Results are in a dated addendum.

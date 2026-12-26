@@ -40,6 +40,14 @@
         "set_b_unassessed.jsonl": "b52bc444d0a2ab2058f971d0aeffebf8423a7ca09dc735890c76e54773f94858",
         "heldout_v0.2.jsonl": "15325cd40e4bbb43e03e27c52b2e5d4d1c1f6781e3673b8a03ba09643abe404a"
       }
+    },
+    "1.5.0": {
+      "config_sha256": "d5a73e3bf01ca53a7e300ed118357089d73cb48af071ae919b0b466bc93173bb",
+      "files": {
+        "set_a_claims.jsonl": "0b233418d3aa65064bd2a1a33047b60cf5d1e01d15fdbf42744abe636c9a2e28",
+        "set_b_unassessed.jsonl": "b52bc444d0a2ab2058f971d0aeffebf8423a7ca09dc735890c76e54773f94858",
+        "heldout_v0.2.jsonl": "15325cd40e4bbb43e03e27c52b2e5d4d1c1f6781e3673b8a03ba09643abe404a"
+      }
     }
   }
 }

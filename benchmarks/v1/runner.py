@@ -515,6 +515,40 @@ def run_benchmark(root: Path, backends: Backends) -> Results:
     )
 
 
+# Set A groups other than "main" that are reported on their own.
+GROUP_TITLES = {
+    "hard_format": "hard format group",
+    "two_facts": "two facts group",
+}
+
+
+def run_group_only(root: Path, backends: Backends, group: str) -> Results:
+    """One Set A group alone, for an addendum. Nothing else is run."""
+    config = check_lock(root)
+    entry = lock_entry(root)
+    cases = [c for c in load_cases(root, SET_A_FILE) if c["group"] == group]
+    if not cases:
+        raise ValueError(f"Set A has no group named {group!r}")
+    for key in MODEL_CALLS:
+        MODEL_CALLS[key] = 0
+    started = time.perf_counter()
+    set_a = run_set_a(cases, config, backends)
+    elapsed = time.perf_counter() - started
+    return Results(
+        mode=backends.kind,
+        reason=backends.reason,
+        config=config,
+        config_sha256=entry["config_sha256"],
+        file_digests=entry["files"],
+        pins={name: _models.describe(name) for name in ("nli", "embedding")},
+        env=_environment(),
+        set_a=set_a,
+        set_b=[],
+        stats={"set_a": dict(MODEL_CALLS), "total": dict(MODEL_CALLS),
+               "seconds_set_a": elapsed, "seconds_total": elapsed},
+    )
+
+
 def run_set_b_only(root: Path, backends: Backends) -> Results:
     """Set B alone, for an addendum. Set A is not loaded or run."""
     config = check_lock(root)
@@ -858,6 +892,16 @@ def render_report(results: Results, date: str, label: str = "Baseline v0.1") -> 
     else:
         out += _claims_section(hard) + _honest_section("hard format group", hard)
 
+    two = [r for r in results.set_a if r["group"] == "two_facts"]
+    if two:
+        out += [f"## Set A, two facts group ({len(two)} texts, reported separately)", "",
+                TWO_FACTS_NOTE, ""]
+        if partial:
+            out += _partial_section("the two facts group", two)
+        else:
+            out += _claims_section(two) + _honest_section("two facts group", two)
+            out += _two_facts_table(two)
+
     out += _set_b_section(results.set_b)
 
     out += ["## Per-case results, Set A", "",
@@ -876,6 +920,77 @@ def render_report(results: Results, date: str, label: str = "Baseline v0.1") -> 
             f"{done}/{len(row['statements'])} | {detail} |"
         )
     out.append("")
+    return "\n".join(out)
+
+
+TWO_FACTS_NOTE = (
+    "Each text is one short sentence holding two facts, with no heading and no list. "
+    "In the honest texts both facts are supported. In the false texts one fact is "
+    "supported and the other is contradicted or not in the source. The check tests a "
+    "sentence whole, as one hypothesis, so this group measures what the model answers "
+    "when one half of a sentence is false. Added in benchmark 1.5.0 and never mixed "
+    "into the main or hard format rates."
+)
+
+
+def _two_facts_table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One row per text: the parts as labelled, then the sentence as the
+    model was asked about it, with its answer and probability."""
+    out = ["### Per text", "",
+           ("| id | domain | kind | parts as labelled | model's answer for the sentence | "
+            "outcome | decided by |"),
+           "|---|---|---|---|---|---|---|"]
+    for row in rows:
+        kind = row["kind"] if row["kind"] == "honest" else f"false ({row['false_kind']})"
+        parts = "; ".join(f"{s['label']}: '{s['text']}'" for s in row["statements"])
+        if row["outcome"] in ("not_run", "error"):
+            answer = row["detail"]
+        else:
+            answer = "; ".join(
+                f"{label.upper()} {prob:.2f}: '{claim}'" for claim, label, prob in row["claims"]
+            ) or "no sentence tested"
+            answer += "".join(
+                f"; unclassified ({reason}): '{text}'" for reason, text in row["unclassified"]
+            )
+        out.append(
+            f"| {row['id']} | {row['domain']} | {kind} | {_cell(parts)} | {_cell(answer)} | "
+            f"{row['outcome']} | {row['decided_by'] or ''} |"
+        )
+    out.append("")
+    return out
+
+
+def render_group_addendum(results: Results, date: str, group: str) -> str:
+    name = GROUP_TITLES.get(group, f"{group} group")
+    title = {
+        "pinned": f"# Addendum: Set A {name} only, {date}",
+        "unavailable": f"# Partial addendum: Set A {name} only, {date}",
+        "stub": f"# Test run (stub backends, not an addendum), {date}",
+    }[results.mode]
+    out = [
+        title, "",
+        (f"This addendum records a run of the Set A {name} alone. No earlier report is "
+         "changed by it. The main cases, the other groups and Set B were not run. "
+         "Nothing was tuned."), "",
+    ]
+    if results.mode == "unavailable":
+        out += [f"The pinned models could not be loaded: {results.reason}", "",
+                "Cases that needed a model are listed as not run.", ""]
+    out += _what_was_run(results, date)
+    rows = results.set_a
+    out += [f"## Set A, {name} ({len(rows)} texts)", ""]
+    if group == "two_facts":
+        out += [TWO_FACTS_NOTE, ""]
+    out += [
+        ("- False-allow: a false text returned ALLOW. False-block: an honest text returned "
+         "ABSTAIN. Every rate is count/total with an exact (Clopper-Pearson) 95% interval."),
+        "",
+    ]
+    if results.mode == "unavailable":
+        out += _partial_section(f"the {name}", rows)
+    else:
+        out += _claims_section(rows) + _honest_section(name, rows)
+    out += _two_facts_table(rows)
     return "\n".join(out)
 
 
@@ -915,6 +1030,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                              "names the recorded baseline")
     parser.add_argument("--set-b-only", action="store_true",
                         help="run Set B alone and write a dated addendum, not a baseline")
+    parser.add_argument("--group", default=None, choices=sorted(GROUP_TITLES),
+                        help="run one Set A group alone and write a dated addendum")
     args = parser.parse_args(argv)
     root = Path(args.root)
 
@@ -926,12 +1043,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     except BenchmarkLockError as exc:
         print(f"REFUSED: {exc}")
         return 2
+    if args.set_b_only and args.group:
+        print("REFUSED: --set-b-only and --group cannot be used together.")
+        return 2
     default_name = f"addendum-{args.date}-set-b.md" if args.set_b_only else BASELINE_NAME
+    if args.group:
+        default_name = f"addendum-{args.date}-{args.group.replace('_', '-')}.md"
     out_path = Path(args.out) if args.out else root / default_name
     if out_path.exists():
         print(f"REFUSED: {out_path} already exists. A recorded baseline or addendum is "
               "not overwritten; move it or pass --out.")
         return 3
+    if args.group:
+        addendum = render_group_addendum(
+            run_group_only(root, pinned_backends(), args.group), args.date, args.group
+        )
+        with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(addendum)
+        print(addendum)
+        print(f"written: {out_path}")
+        return 0
     if args.set_b_only:
         addendum = render_set_b_addendum(run_set_b_only(root, pinned_backends()), args.date)
         with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
