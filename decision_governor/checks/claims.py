@@ -150,6 +150,10 @@ class ClaimsSupported(CheckBase):
                 f"output modality {output_modality!r} or embedder modality "
                 f"{self.embedder.modality!r} is not text"
             )
+        text = extract_text(output)
+        if not text.strip():
+            # Provable: empty text contains no claim to verify.
+            return self.not_applicable("output text is empty")
         raw_facts = context.get("facts")
         if not raw_facts:
             return self.skip("no facts provided in context['facts']")
@@ -157,13 +161,12 @@ class ClaimsSupported(CheckBase):
         if not facts:
             return self.skip("context['facts'] normalized to nothing")
 
-        text = extract_text(output)
         claims = [s for s in segment(text) if is_claim(s)]
         if not claims:
-            return CheckResult(
-                score=0.0, confidence=1.0,
-                evidence=["no verifiable claims detected"],
-            )
+            # Amendment 3: recognising no claim in non-empty text is not a
+            # clean pass. The heuristic may simply have missed them (it
+            # requires first-person wording), so nothing was assessed.
+            return self.skip("no verifiable claims detected")
 
         vectors = self._embed(facts + claims)
         fact_vectors, claim_vectors = vectors[: len(facts)], vectors[len(facts):]

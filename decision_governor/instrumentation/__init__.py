@@ -11,7 +11,9 @@ from decision_governor.instrumentation.audit import (
     BUNDLE_HASH_RECIPE,
     VerifyResult,
     export,
+    export_all,
     verify,
+    verify_all,
 )
 from decision_governor.instrumentation.canonical import (
     canonical_bytes,
@@ -31,6 +33,7 @@ from decision_governor.instrumentation.records import build_record, policy_confi
 from decision_governor.instrumentation.schema import (
     SCHEMA,
     SCHEMA_VERSION,
+    SCHEMAS,
     validate_record,
 )
 from decision_governor.instrumentation.sinks import (
@@ -43,6 +46,7 @@ from decision_governor.instrumentation.sinks import (
 __all__ = [
     "BUNDLE_HASH_RECIPE",
     "SCHEMA",
+    "SCHEMAS",
     "SCHEMA_VERSION",
     "CallbackSink",
     "IBNREstimate",
@@ -60,6 +64,7 @@ __all__ = [
     "digest_of",
     "digestible_view",
     "export",
+    "export_all",
     "ibnr_ultimate",
     "policy_config",
     "report_outcome",
@@ -69,4 +74,5 @@ __all__ = [
     "time_to_outcome",
     "validate_record",
     "verify",
+    "verify_all",
 ]

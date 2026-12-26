@@ -20,7 +20,7 @@ from decision_governor.core.errors import (
 )
 from decision_governor.core.policy import Policy, ThresholdPolicy
 from decision_governor.core.results import CheckRecord, GateResult, Verdict
-from decision_governor.core.types import Check, Decision
+from decision_governor.core.types import Assessment, Check, Decision
 
 P = ParamSpec("P")
 
@@ -34,12 +34,30 @@ def _worst(decisions: Sequence[Decision], default: Decision) -> Decision:
     return max(decisions, key=lambda d: _SEVERITY[d])
 
 
+def _has_assessed_deterministic(records: Sequence[CheckRecord]) -> bool:
+    return any(
+        r.deterministic and r.result.assessment is Assessment.ASSESSED for r in records
+    )
+
+
+def _has_unassessed(records: Sequence[CheckRecord]) -> bool:
+    return any(
+        r.result.assessment in (Assessment.PARTIAL, Assessment.NOT_ASSESSED)
+        for r in records
+    )
+
+
 def _compose(records: Sequence[CheckRecord]) -> Decision:
     det = [r.decision for r in records if r.deterministic]
     nondet = [r.decision for r in records if not r.deterministic]
 
     # Base comes from deterministic evidence only; with none, ALLOW is
     # unreachable — absence of proof is not permission, ceiling SCALE.
+    # Amendment 3: a deterministic check that did not ASSESS the output is
+    # not evidence. Its judgment can still escalate, but without at least
+    # one assessed deterministic result the ceiling applies.
+    if not _has_assessed_deterministic(records):
+        det = [*det, Decision.SCALE]
     base = _worst(det, default=Decision.SCALE)
 
     # Learned checks may only escalate; their absence escalates nothing.
@@ -163,7 +181,7 @@ class Governor:
         # exclusively (the policy's CVaR bar remains the per-check
         # allow_barred_by_ceiling fact in the risk block). ALLOW verdicts
         # are always per_check: nothing constrained, so nothing "bound".
-        has_deterministic = any(record.deterministic for record in records)
+        has_deterministic = _has_assessed_deterministic(records)
         if _SEVERITY[decision] == 0:
             decided_by = "per_check"
         elif not has_deterministic and decision is Decision.SCALE:
@@ -172,6 +190,15 @@ class Governor:
             decided_by = "aggregate"
         else:
             decided_by = "per_check"
+
+        # Amendment 3, the fourth composition clause: unassessed is not
+        # passed. A partial or not-assessed result from ANY selected check
+        # makes ALLOW unreachable, whatever the policy priced. It only ever
+        # raises ALLOW to SCALE, so stricter verdicts are untouched, and
+        # decided_by names it only when it is what changed the verdict.
+        if decision is Decision.ALLOW and _has_unassessed(records):
+            decision = Decision.SCALE
+            decided_by = "not_assessed"
 
         verdict = Verdict(
             record_id=str(uuid.uuid4()),

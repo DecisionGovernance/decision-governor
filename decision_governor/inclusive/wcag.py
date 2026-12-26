@@ -22,9 +22,14 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from decision_governor.checks._base import CheckBase, clamp01, extract_text
-from decision_governor.core.types import CheckResult
-from decision_governor.inclusive._html import Element, looks_like_html, parse_elements
+from decision_governor.checks._base import CheckBase, clamp01, read_output
+from decision_governor.core.types import Assessment, CheckResult
+from decision_governor.inclusive._html import (
+    Element,
+    looks_like_html,
+    parse_document,
+    parse_elements,
+)
 
 # WCAG 2.1 SC 1.4.3 (contrast minimum), normal text.
 AA_NORMAL_TEXT_RATIO = 4.5
@@ -137,6 +142,58 @@ def _truncate(value: str, limit: int = 60) -> str:
     return value if len(value) <= limit else value[: limit - 1] + "…"
 
 
+def _html_or_result(
+    check: CheckBase, output: Any, context: Mapping[str, Any]
+) -> tuple[str | None, CheckResult | None]:
+    """The shared front door of the three checks (Amendment 3).
+
+    Returns (html, None) when there is HTML to inspect, else (None, result):
+    - output that is not readable prose (bytes, images, objects, structures)
+      was NOT assessed;
+    - text with no "<" at all provably contains no markup: not applicable;
+    - text with markup this parser does not recognise as HTML was NOT
+      assessed. That is doubt, and doubt is never "not applicable".
+    """
+    reading = read_output(output, context)
+    if reading.text is None or not reading.plain:
+        reason = reading.reason or "structured data is not an HTML document"
+        return None, check.skip(f"output is not readable HTML text: {reason}")
+    if "<" not in reading.text:
+        return None, check.not_applicable("output is not HTML")
+    if not looks_like_html(reading.text):
+        return None, check.skip("output has markup that is not recognised as HTML")
+    return reading.text, None
+
+
+# Elements that carry an image without being <img>. alt_text_presence does
+# not read them, so their presence means the images were not all assessed.
+_IMAGE_LIKE_TAGS = frozenset({"svg", "canvas", "picture", "object", "embed", "area"})
+
+# ARIA roles and attributes that make an element a form control without it
+# being <input>/<select>/<textarea>. label_association does not read them.
+_CUSTOM_CONTROL_ROLES = frozenset({
+    "textbox", "searchbox", "combobox", "listbox", "spinbutton", "slider",
+    "checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio",
+})
+
+
+def _is_image_like(element: Element) -> bool:
+    if element.tag in _IMAGE_LIKE_TAGS:
+        return True
+    if element.tag == "input" and element.attrs.get("type", "").lower() == "image":
+        return True
+    return element.attrs.get("role", "").strip().lower() == "img" and element.tag != "img"
+
+
+def _is_custom_control(element: Element) -> bool:
+    if element.tag in ("input", "select", "textarea"):
+        return False
+    if element.attrs.get("role", "").strip().lower() in _CUSTOM_CONTROL_ROLES:
+        return True
+    editable = element.attrs.get("contenteditable")
+    return editable is not None and editable.strip().lower() != "false"
+
+
 # ------------------------------------------------------ the three checks
 
 
@@ -153,12 +210,23 @@ class AltTextPresence(CheckBase):
     deterministic = True
 
     def run(self, output: Any, context: Mapping[str, Any]) -> CheckResult:
-        text = extract_text(output)
-        if not looks_like_html(text):
-            return self.skip("output is not HTML")
-        imgs = [e for e in parse_elements(text) if e.tag == "img"]
+        text, early = _html_or_result(self, output, context)
+        if text is None:
+            assert early is not None
+            return early
+        # Decided from the PARSED elements (the parser lower-cases tag
+        # names), never from a search of the text.
+        elements = parse_elements(text)
+        imgs = [e for e in elements if e.tag == "img"]
+        other_images = sorted({e.tag for e in elements if _is_image_like(e)})
         if not imgs:
-            return self.skip("no images in output")
+            if other_images:
+                return self.skip(
+                    "no <img> elements, but image-like elements this check does not "
+                    f"read are present: {', '.join(other_images)}"
+                )
+            # Provable: the parsed document holds no image of any kind.
+            return self.not_applicable("no images in output")
 
         evidence: list[str] = []
         failing = 0
@@ -175,8 +243,14 @@ class AltTextPresence(CheckBase):
                     f'<img> with empty alt="" at ~line {img.source_line}, src={src} '
                     "(empty alt may be intentional-decorative; flagged, not silently passed)"
                 )
+        if other_images:
+            evidence.append(
+                "n/a: image-like elements this check does not read are present: "
+                + ", ".join(other_images)
+            )
         return CheckResult(
-            score=clamp01(failing / len(imgs)), confidence=1.0, evidence=evidence
+            score=clamp01(failing / len(imgs)), confidence=1.0, evidence=evidence,
+            assessment=Assessment.PARTIAL if other_images else Assessment.ASSESSED,
         )
 
 
@@ -195,14 +269,18 @@ class ContrastArithmetic(CheckBase):
         return {"aa_normal_text_ratio": AA_NORMAL_TEXT_RATIO}
 
     def run(self, output: Any, context: Mapping[str, Any]) -> CheckResult:
-        text = extract_text(output)
-        if not looks_like_html(text):
-            return self.skip("output is not HTML")
+        text, early = _html_or_result(self, output, context)
+        if text is None:
+            assert early is not None
+            return early
+        elements, orphan_text = parse_document(text)
         bearing = [
-            e for e in parse_elements(text)
+            e for e in elements
             if e.text.strip() and e.tag not in ("script", "style", "title")
         ]
         if not bearing:
+            # Not provable: the parser may have dropped text it could not
+            # attach to an element, so this is "not assessed", not "n/a".
             return self.skip("no text-bearing elements in output")
 
         checkable: list[tuple[Element, float]] = []
@@ -235,8 +313,17 @@ class ContrastArithmetic(CheckBase):
                 f"note: {unchecked} element(s) not statically checkable (colors from "
                 "CSS classes or inheritance) — NOT counted as passing"
             )
+        if orphan_text:
+            evidence.append(
+                "note: text outside any element was not checked — NOT counted as passing"
+            )
+        # Amendment 3: "not counted as passing" is now a fact the engine
+        # acts on, not only a sentence in the evidence.
         return CheckResult(
-            score=1.0 if failing else 0.0, confidence=1.0, evidence=evidence
+            score=1.0 if failing else 0.0, confidence=1.0, evidence=evidence,
+            assessment=(
+                Assessment.PARTIAL if (unchecked or orphan_text) else Assessment.ASSESSED
+            ),
         )
 
 
@@ -261,17 +348,27 @@ class LabelAssociation(CheckBase):
         return {"excluded_input_types": list(self._EXCLUDED_TYPES)}
 
     def run(self, output: Any, context: Mapping[str, Any]) -> CheckResult:
-        text = extract_text(output)
-        if not looks_like_html(text):
-            return self.skip("output is not HTML")
+        text, early = _html_or_result(self, output, context)
+        if text is None:
+            assert early is not None
+            return early
         elements = parse_elements(text)
         controls = [
             e for e in elements
             if e.tag in ("input", "select", "textarea")
             and e.attrs.get("type", "").lower() not in self._EXCLUDED_TYPES
         ]
+        custom = sorted({
+            f"<{e.tag}>" for e in elements if _is_custom_control(e)
+        })
         if not controls:
-            return self.skip("no labelable form controls in output")
+            if custom:
+                return self.skip(
+                    "custom controls this check does not read are present: "
+                    + ", ".join(custom)
+                )
+            # Provable from the parsed elements: nothing here needs a label.
+            return self.not_applicable("no labelable form controls in output")
 
         labels_for = {
             label.attrs.get("for") for label in elements if label.tag == "label"
@@ -313,8 +410,16 @@ class LabelAssociation(CheckBase):
             f"(id={e.attrs.get('id', 'none')}, name={e.attrs.get('name', 'none')})"
             for e in unlabeled
         ]
+        if custom:
+            # A custom control (role=textbox, contenteditable and similar)
+            # needs a name too, and this check cannot compute it.
+            evidence.append(
+                "n/a: custom controls this check does not read are present: "
+                + ", ".join(custom)
+            )
         return CheckResult(
             score=clamp01(len(unlabeled) / len(controls)),
             confidence=1.0,
             evidence=evidence,
+            assessment=Assessment.NOT_ASSESSED if custom else Assessment.ASSESSED,
         )

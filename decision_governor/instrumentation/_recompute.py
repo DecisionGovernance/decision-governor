@@ -21,6 +21,26 @@ _BY_SEVERITY = {0: "allow", 1: "scale", 2: "abstain"}
 
 AGGREGATE_EXACT_LIMIT = 12
 
+# Registry Amendment 3, reimplemented here from the amendment's text (not
+# imported): ALLOW needs at least one deterministic check whose stored
+# assessment is "assessed", and no check whose assessment is one of these.
+UNASSESSED = ("partial", "not_assessed")
+
+
+def has_assessment_data(record: Mapping[str, Any]) -> bool:
+    """Schema 1.0 records carry no assessment field and are recomputed
+    under the 1.0 rules. They are never read as assessed: the clause is
+    simply not part of the rules they were decided under."""
+    return record.get("schema_version") != "1.0"
+
+
+def has_assessed_deterministic(checks: Sequence[Mapping[str, Any]]) -> bool:
+    return any(c["deterministic"] and c.get("assessment") == "assessed" for c in checks)
+
+
+def has_unassessed(checks: Sequence[Mapping[str, Any]]) -> bool:
+    return any(c.get("assessment") in UNASSESSED for c in checks)
+
 
 def worst(decisions: Sequence[str], default: str) -> str:
     if not decisions:
@@ -118,9 +138,12 @@ def judge_gate_cvar(
     return decision, cvar_gate, exact
 
 
-def compose(checks: Sequence[Mapping[str, Any]]) -> str:
+def compose(checks: Sequence[Mapping[str, Any]], with_assessment: bool = False) -> str:
     det = [c["decision"] for c in checks if c["deterministic"]]
     nondet = [c["decision"] for c in checks if not c["deterministic"]]
+    if with_assessment and not has_assessed_deterministic(checks):
+        # No deterministic check actually assessed the output: the ceiling.
+        det = [*det, "scale"]
     base = worst(det, default="scale")
     escalation = worst(nondet, default="allow")
     return worst([base, escalation], default=base)
@@ -173,14 +196,16 @@ def recompute_record(
         else:
             judgeable = False
 
+    with_assessment = has_assessment_data(record)
     composed_view = [
         {
             "decision": per_check.get(c["name"], c["decision"]),
             "deterministic": c["deterministic"],
+            "assessment": c.get("assessment"),
         }
         for c in checks
     ]
-    composed = compose(composed_view)
+    composed = compose(composed_view, with_assessment)
 
     final = composed
     aggregate_binds = False
@@ -197,7 +222,10 @@ def recompute_record(
             max(SEVERITY[det_gate], SEVERITY[all_gate]) == SEVERITY[final]
         )
 
-    has_det = any(c["deterministic"] for c in checks)
+    if with_assessment:
+        has_det = has_assessed_deterministic(checks)
+    else:
+        has_det = any(c["deterministic"] for c in checks)
     if SEVERITY[final] == 0:
         decided_by = "per_check"
     elif not has_det and final == "scale":
@@ -206,6 +234,12 @@ def recompute_record(
         decided_by = "aggregate"
     else:
         decided_by = "per_check"
+
+    # The fourth clause: an unassessed result turns ALLOW into SCALE, and
+    # is named as decisive only when it is what changed the verdict.
+    if with_assessment and final == "allow" and has_unassessed(checks):
+        final = "scale"
+        decided_by = "not_assessed"
 
     return {
         "per_check": per_check if judgeable or per_check else None,

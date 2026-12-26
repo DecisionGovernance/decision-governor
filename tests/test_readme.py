@@ -66,6 +66,30 @@ def test_quickstart_part_two_block_is_valid_python():
     compile(block, "README.md::quickstart-part-2", "exec")
 
 
+def test_quickstart_part_two_runs_and_returns_scale(tmp_path, monkeypatch):
+    """Part 2 as printed, after Part 1 (it reuses DemoLLM).
+
+    No claim is recognised in the example summary, so claims_supported
+    assessed nothing and the gate must not ALLOW (Amendment 3). No model is
+    loaded on this path, so the block runs without the [llm] extra.
+    """
+    monkeypatch.chdir(tmp_path)
+    namespace: dict[str, object] = {"__name__": "__readme__"}
+    part_one, part_two = _quickstart_blocks()
+    exec(compile(part_one, "README.md::quickstart", "exec"), namespace)  # noqa: S102
+    exec(compile(part_two, "README.md::quickstart-part-2", "exec"), namespace)  # noqa: S102
+
+    result = namespace["result"]
+    assert isinstance(result, GateResult)
+    assert result.decision is Decision.SCALE
+    assert result.verdict.decided_by == "not_assessed"
+    assert any(line.startswith("claims_supported -> not_assessed") for line in result.reasons)
+    # The prose around the block says what the block does.
+    text = README.read_text(encoding="utf-8")
+    part_two_prose = text[text.index("### Part 2"):text.index("## Why this exists")]
+    assert "returns `SCALE`" in part_two_prose and "not caught" in part_two_prose
+
+
 def test_facts_receives_the_wrapped_calls_kwargs():
     """The contract Part 2 documents: `facts` is handed kwargs, not the
     evaluation context. Naming its parameter `ctx` once led readers to

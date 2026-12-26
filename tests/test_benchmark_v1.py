@@ -316,6 +316,28 @@ def test_stub_run_reports_every_rate_with_count_and_interval(copy_root):
     assert runner.HELDOUT_FILE in report and "not run" in report
 
 
+def test_report_separates_false_texts_sent_to_a_person_from_blocked(copy_root):
+    results = runner.run_benchmark(copy_root, _stub_backends())
+    report = runner.render_report(results, date="2026-12-26")
+    main_section = report.split("## Set A, main cases")[1].split("## Set A, hard format")[0]
+    for name in ("False-allow rate", "False texts sent to a person (SCALE) rate",
+                 "False texts blocked (ABSTAIN) rate",
+                 "Honest texts sent to a person (SCALE) rate", "False-block rate"):
+        line = next(x for x in main_section.splitlines() if x.startswith(f"- {name}: "))
+        assert RATE.match(line.split(" rate: ", 1)[1]), line
+    assert "sent to a person. It was not caught" in main_section
+
+
+def test_a_later_run_is_labelled_and_never_called_the_baseline(copy_root):
+    results = runner.run_benchmark(copy_root, _stub_backends())
+    results.mode = "pinned"  # only the title logic is under test here
+    default = runner.render_report(results, date="2026-12-26")
+    later = runner.render_report(results, date="2026-12-26", label="After Amendment 3")
+    assert default.startswith("# Baseline v0.1: benchmarks/v1, 2026-12-26")
+    assert later.startswith("# After Amendment 3: benchmarks/v1, 2026-12-26")
+    assert "Baseline v0.1:" not in later.splitlines()[0]
+
+
 def test_raised_check_is_reported_as_error_not_as_a_verdict(copy_root):
     results = runner.run_benchmark(copy_root, _stub_backends())
     assert len(results.set_b) == 11

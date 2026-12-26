@@ -59,6 +59,8 @@ def build_record(
             "confidence": record.result.confidence,
             "deterministic": record.deterministic,
             "decision": record.decision.value,
+            # Schema 1.1 (Amendment 3): what the check did with the output.
+            "assessment": record.result.assessment.value,
             "evidence": list(record.result.evidence),
             "describe": dict(
                 describes.get(

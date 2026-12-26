@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from decision_governor.core.types import CheckResult, Decision
+from decision_governor.core.types import Assessment, CheckResult, Decision
 
 
 @dataclass(frozen=True)
@@ -30,18 +30,31 @@ class Verdict:
     records: tuple[CheckRecord, ...]
     scale_path: str | None = None
     aggregate_reason: str | None = None
-    # Which mechanism was decisive: "per_check" | "aggregate" | "ceiling"
-    # (ceiling = the engine's no-deterministic-evidence cap exclusively).
+    # Which mechanism was decisive: "per_check" | "aggregate" | "ceiling" |
+    # "not_assessed" (ceiling = the engine's no-assessed-deterministic-evidence
+    # cap exclusively; not_assessed = Amendment 3's clause, recorded only when
+    # it is what turned an ALLOW into a SCALE).
     decided_by: str = "per_check"
 
     @property
     def reasons(self) -> list[str]:
-        """Every non-ALLOW check as a human-readable line with its evidence."""
+        """Every non-ALLOW check as a human-readable line with its evidence,
+        plus one line per check that did not fully assess the output."""
         lines: list[str] = []
         for r in self.records:
-            if r.decision is Decision.ALLOW:
-                continue
             evidence = "; ".join(r.result.evidence) if r.result.evidence else "no evidence"
+            if r.decision is Decision.ALLOW:
+                state = r.result.assessment
+                unassessed = state in (Assessment.PARTIAL, Assessment.NOT_ASSESSED)
+                inapplicable = (
+                    state is Assessment.NOT_APPLICABLE and self.decided_by == "ceiling"
+                )
+                if unassessed or inapplicable:
+                    # The policy judged this result ALLOW, but the check did
+                    # not (fully) inspect the output: say so, or a SCALE
+                    # decided by that fact would carry no reason at all.
+                    lines.append(f"{r.name} -> {state.value}: {evidence}")
+                continue
             lines.append(
                 f"{r.name} -> {r.decision.value} "
                 f"(score={r.result.score:.3f}, confidence={r.result.confidence:.3f}): "

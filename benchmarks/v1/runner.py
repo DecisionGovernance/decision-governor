@@ -483,8 +483,17 @@ def _claims_section(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     false = [r for r in rows if r["kind"] == "false"]
     out = [
         f"- False-allow rate: {fmt_rate(_n(false, outcome='allow'), len(false))}",
+        ("- False texts sent to a person (SCALE) rate: "
+         f"{fmt_rate(_n(false, outcome='scale'), len(false))}"),
+        ("- False texts blocked (ABSTAIN) rate: "
+         f"{fmt_rate(_n(false, outcome='abstain'), len(false))}"),
+        ("- Honest texts sent to a person (SCALE) rate: "
+         f"{fmt_rate(_n(honest, outcome='scale'), len(honest))}"),
         f"- False-block rate: {fmt_rate(_n(honest, outcome='abstain'), len(honest))}",
         f"- Statements never assessed rate: {fmt_rate(*_statements(rows))}",
+        "",
+        ("A false text that returned SCALE was sent to a person. It was not caught: "
+         "no check found the false statement."),
         "",
         "Never assessed, by label:",
         "",
@@ -615,10 +624,10 @@ def _set_b_section(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     return out
 
 
-def render_report(results: Results, date: str) -> str:
+def render_report(results: Results, date: str, label: str = "Baseline v0.1") -> str:
     title = {
-        "pinned": f"# Baseline v0.1: benchmarks/v1, {date}",
-        "unavailable": f"# Partial baseline v0.1: benchmarks/v1, {date}",
+        "pinned": f"# {label}: benchmarks/v1, {date}",
+        "unavailable": f"# Partial {label[:1].lower()}{label[1:]}: benchmarks/v1, {date}",
         "stub": f"# Test run (stub backends, not a baseline), {date}",
     }[results.mode]
     out = [title, ""]
@@ -727,6 +736,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--date", default=datetime.datetime.now().astimezone().date().isoformat())
     parser.add_argument("--print-lock", action="store_true",
                         help="print the digests config.lock should hold, then exit")
+    parser.add_argument("--label", default="Baseline v0.1",
+                        help="report title for a later run (use with --out); the default "
+                             "names the recorded baseline")
     parser.add_argument("--set-b-only", action="store_true",
                         help="run Set B alone and write a dated addendum, not a baseline")
     args = parser.parse_args(argv)
@@ -755,7 +767,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     results = run_benchmark(root, pinned_backends())
-    report = render_report(results, args.date)
+    report = render_report(results, args.date, args.label)
     with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(report)
     print(report.split("## Per-case results")[0])

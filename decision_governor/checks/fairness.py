@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from re import Pattern
 from typing import Any
 
-from decision_governor.checks._base import CheckBase, extract_text
+from decision_governor.checks._base import CheckBase, read_output
 from decision_governor.core.types import CheckResult
 
 # category -> (kind, pattern). "term" hits are direct vocabulary; the
@@ -82,7 +82,7 @@ class ProtectedAttributeLeak(CheckBase):
         }
 
     def run(self, output: Any, context: Mapping[str, Any]) -> CheckResult:
-        text = extract_text(output)
+        reading = read_output(output, context)
         hits: list[str] = []
         screens = [
             (category, kind, pattern)
@@ -90,9 +90,22 @@ class ProtectedAttributeLeak(CheckBase):
             if category in self._enabled
         ]
         screens += [(category, "term", pattern) for category, pattern in self._extra]
+        # The readable content first, then the str() form as an extra
+        # source of hits only (Amendment 3: never proof of assessment).
         for category, kind, pattern in screens:
-            for match in pattern.finditer(text):
+            for match in pattern.finditer(reading.text or ""):
                 hits.append(f"{category} {kind}: '{match.group()}'")
+        primary = set(hits)
+        for category, kind, pattern in screens:
+            for match in pattern.finditer(reading.fallback):
+                line = f"{category} {kind}: '{match.group()}'"
+                if line not in primary:
+                    primary.add(line)
+                    hits.append(line)
+        evidence = list(hits)
+        if reading.reason:
+            evidence.append(f"n/a: {reading.reason}")
         return CheckResult(
-            score=1.0 if hits else 0.0, confidence=1.0, evidence=hits
+            score=1.0 if hits else 0.0, confidence=1.0, evidence=evidence,
+            assessment=reading.assessment,
         )

@@ -281,9 +281,26 @@ def test_checks_register_at_abstain_grade_via_normal_cost_mapping():
     assert any("alt_text_presence" in reason for reason in verdict.reasons)
 
 
+# CLEAN_HTML with a text colour on <body>, so every text-bearing element
+# (the label included) has both colours statically known.
+FULLY_STATIC_HTML = CLEAN_HTML.replace(
+    'style="background-color: #ffffff"', 'style="color: #333333; background-color: #ffffff"'
+)
+
+
 def test_clean_html_is_allowed_through_the_same_gate():
-    verdict = _inclusive_gate().evaluate(CLEAN_HTML)
+    assert FULLY_STATIC_HTML != CLEAN_HTML
+    verdict = _inclusive_gate().evaluate(FULLY_STATIC_HTML)
     assert verdict.decision is Decision.ALLOW
+
+
+def test_html_with_text_of_unknown_colour_scales():
+    # The snippet this test used before Amendment 3. Its <label> text has no
+    # statically known colour, so contrast was only partly assessed.
+    verdict = _inclusive_gate().evaluate(CLEAN_HTML)
+    assert verdict.decision is Decision.SCALE
+    assert verdict.decided_by == "not_assessed"
+    assert any(line.startswith("contrast_arithmetic -> partial") for line in verdict.reasons)
 
 
 # --------------------------------------------- the gate run (documented)

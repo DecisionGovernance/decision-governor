@@ -27,7 +27,7 @@ from fastapi import Depends, FastAPI
 from pydantic import BaseModel
 
 from decision_governor import Decision, Governor
-from decision_governor.checks import register_default_checks
+from decision_governor.checks import OutputDomain, register_default_checks
 from decision_governor.integrations import GovernorMiddleware
 from decision_governor.risk import CostStructure, CVaRPolicy
 
@@ -44,7 +44,11 @@ def build_governor() -> Governor:
         log="web_decisions.db",
         deployment="summarizer-svc",  # overwritten by the middleware's value
     )
-    register_default_checks(gov)
+    register_default_checks(gov)   # pii_leak + protected_attribute_leak
+    # A domain check must be given rules: with none it assesses nothing,
+    # and an unassessed check blocks ALLOW. This service's contract is a
+    # short, non-empty summary.
+    gov.register(OutputDomain(min_length=10, max_length=200))
     return gov
 
 

@@ -1,1 +1,2 @@
 benchmarks/v1/*.jsonl -text
+tests/fixtures/** -text

@@ -104,7 +104,7 @@ Swap `DemoLLM` for your own client and the gate is unchanged — it governs the 
 
 ### Part 2 — model-backed claim verification
 
-`claims_supported` verifies the output's claims against *your* supplied fact source (grounded verification — the honest scope of hallucination screening), by pinned models whose hashes are checked at load. It is **not** in the base install:
+`claims_supported` tests the claims it recognises in the output against *your* supplied fact source, using pinned models whose hashes are checked at load. Today it recognises first-person statements only ("I led a team of five"), and it says so when it recognises none. It is **not** in the base install:
 
 ```console
 $ pip install "decision-governor[llm]"
@@ -142,9 +142,13 @@ def summarize(llm, source_document: str) -> str:
     return llm.complete(f"Summarize: {source_document}")
 
 result = summarize(DemoLLM(), source_document="The contract runs for three years.")
+print(result.decision.value)   # scale
+print(result.reasons)          # claims_supported -> not_assessed: n/a: no verifiable claims detected
 ```
 
-Claims are checked against the fact source only — `claims_supported` never consults the open world, and never authorizes: as a learned check it can tighten a verdict, never relax one.
+This example returns `SCALE`, and it is worth reading why. The summary says the contract "renews annually", which the source does not say. That sentence has no first-person wording, so the check recognises no claim in it and reports `not_assessed`. A gate holding a check that did not assess the output cannot return `ALLOW`, so the summary is sent to a person. It is not caught: the check never tested the sentence. Recognising claims like this one is not built yet.
+
+Claims are checked against the fact source only. `claims_supported` never consults the open world, and never authorizes: as a learned check it can tighten a verdict, never relax one.
 
 ## Why this exists
 

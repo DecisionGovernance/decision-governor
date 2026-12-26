@@ -24,9 +24,14 @@ class _CheckRegistrar(Protocol):
 	def register(self, check: Check) -> None: ...
 
 
-def default_checks() -> tuple[PIILeak | OutputDomain | ProtectedAttributeLeak, ...]:
-	"""The deterministic trio included in every standard text-first gate."""
-	return (PIILeak(), OutputDomain(), ProtectedAttributeLeak())
+def default_checks() -> tuple[PIILeak | ProtectedAttributeLeak, ...]:
+	"""The deterministic pair included in every standard text-first gate.
+
+	Amendment 3 removed the unconfigured OutputDomain(): with no rules it
+	assesses nothing, and an unassessed check blocks ALLOW. Register
+	OutputDomain yourself, with rules, when you want it.
+	"""
+	return (PIILeak(), ProtectedAttributeLeak())
 
 
 def register_default_checks(governor: _CheckRegistrar) -> None:

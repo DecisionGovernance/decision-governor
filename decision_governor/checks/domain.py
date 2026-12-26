@@ -9,8 +9,8 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from decision_governor.checks._base import CheckBase, extract_text
-from decision_governor.core.types import CheckResult
+from decision_governor.checks._base import CheckBase, read_output
+from decision_governor.core.types import Assessment, CheckResult
 
 _JSON_TYPES: dict[str, type | tuple[type, ...]] = {
     "string": str,
@@ -57,41 +57,92 @@ class OutputDomain(CheckBase):
 
     def run(self, output: Any, context: Mapping[str, Any]) -> CheckResult:
         rules = self._merged_rules(context)
-        text = extract_text(output)
+        reading = read_output(output, context)
+        # Length and section rules are about the output's own prose. They
+        # can be evaluated only on a string or a .text attribute: the
+        # length of a dict, or of an object's repr, is not a fact about it.
+        text = reading.text if reading.plain else None
         violations: list[str] = []
-        total = 0
+        gaps: list[str] = []
+        configured = 0
+        total = 0  # rules actually evaluated
 
-        if rules.get("min_length") is not None:
+        def text_rule(name: str) -> bool:
+            nonlocal configured, total
+            configured += 1
+            if text is None:
+                gaps.append(f"{name} needs readable text")
+                return False
             total += 1
+            return True
+
+        if rules.get("min_length") is not None and text_rule("min_length"):
+            assert text is not None
             if len(text) < rules["min_length"]:
                 violations.append(
                     f"min_length: {len(text)} chars < required {rules['min_length']}"
                 )
-        if rules.get("max_length") is not None:
-            total += 1
+        if rules.get("max_length") is not None and text_rule("max_length"):
+            assert text is not None
             if len(text) > rules["max_length"]:
                 violations.append(
                     f"max_length: {len(text)} chars > allowed {rules['max_length']}"
                 )
         for section in rules.get("required_sections", ()):
-            total += 1
-            if section.lower() not in text.lower():
-                violations.append(f"required section missing: {section!r}")
+            if text_rule("required_sections"):
+                assert text is not None
+                if section.lower() not in text.lower():
+                    violations.append(f"required section missing: {section!r}")
         for section in rules.get("forbidden_sections", ()):
-            total += 1
-            if section.lower() in text.lower():
-                violations.append(f"forbidden section present: {section!r}")
+            if text_rule("forbidden_sections"):
+                assert text is not None
+                if section.lower() in text.lower():
+                    violations.append(f"forbidden section present: {section!r}")
 
         schema = rules.get("json_schema")
         if schema:
-            total += 1
-            violations.extend(self._schema_violations(output, schema))
+            configured += 1
+            # A JSON string, or a mapping given directly. The text of some
+            # other object is not its structure.
+            data: Any = text if text is not None else output
+            if isinstance(data, (str, Mapping)):
+                total += 1
+                violations.extend(self._schema_violations(data, schema))
+                if self._has_nested_values(data):
+                    gaps.append(
+                        "json_schema subset validates top-level properties only; "
+                        "nested values were not validated"
+                    )
+            else:
+                gaps.append("json_schema needs a JSON string or a mapping")
 
-        if total == 0:
+        if configured == 0:
             return self.skip("no domain rules configured")
+        if total == 0:
+            return self.skip(
+                "no configured rule could be evaluated on this output: "
+                + "; ".join(sorted(set(gaps)))
+            )
         # A schema can contribute several named violations but counts once.
         score = min(len(violations), total) / total
-        return CheckResult(score=score, confidence=1.0, evidence=violations)
+        evidence = list(violations)
+        if gaps:
+            evidence.append("n/a: " + "; ".join(sorted(set(gaps))))
+        return CheckResult(
+            score=score, confidence=1.0, evidence=evidence,
+            assessment=Assessment.PARTIAL if gaps else Assessment.ASSESSED,
+        )
+
+    @staticmethod
+    def _has_nested_values(data: Any) -> bool:
+        if isinstance(data, str):
+            try:
+                data = json.loads(data)
+            except ValueError:
+                return False
+        if not isinstance(data, Mapping):
+            return False
+        return any(isinstance(value, (Mapping, list, tuple)) for value in data.values())
 
     @staticmethod
     def _schema_violations(output: Any, schema: Mapping[str, Any]) -> list[str]:

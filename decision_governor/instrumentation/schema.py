@@ -1,4 +1,9 @@
-"""Record schema v1.0, embedded in the package so audit bundles carry it.
+"""Record schemas, embedded in the package so audit bundles carry them.
+
+v1.0 is the schema v0.1.0 wrote and is kept here unchanged, so bundles
+written by that release still verify. v1.1 (Registry Amendment 3) adds a
+required `assessment` to every check entry and `not_assessed` to the
+decided_by vocabulary.
 
 Validation is a minimal hand-rolled checker (the base install stays
 dependency-light); it verifies required keys and primitive types, not
@@ -9,10 +14,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-SCHEMA_VERSION = "1.0"
-
-SCHEMA: dict[str, Any] = {
-    "schema_version": SCHEMA_VERSION,
+SCHEMA_V1_0: dict[str, Any] = {
+    "schema_version": "1.0",
     "type": "object",
     "required": {
         "schema_version": "string",
@@ -44,6 +47,31 @@ SCHEMA: dict[str, Any] = {
     },
 }
 
+SCHEMA_V1_1: dict[str, Any] = {
+    "schema_version": "1.1",
+    "type": "object",
+    "required": dict(SCHEMA_V1_0["required"]),
+    "check_entry_required": {
+        **SCHEMA_V1_0["check_entry_required"],
+        # Required, never defaulted: a 1.1 record that does not say what
+        # each check did with the output is not a valid record.
+        "assessment": "string",
+    },
+    "enums": {
+        "decision": ["allow", "scale", "abstain"],
+        "decided_by": ["per_check", "aggregate", "ceiling", "not_assessed"],
+    },
+    "check_entry_enums": {
+        "assessment": ["assessed", "partial", "not_assessed", "not_applicable"],
+    },
+}
+
+SCHEMAS: dict[str, dict[str, Any]] = {"1.0": SCHEMA_V1_0, "1.1": SCHEMA_V1_1}
+
+# What this version of the library writes.
+SCHEMA_VERSION = "1.1"
+SCHEMA: dict[str, Any] = SCHEMA_V1_1
+
 _TYPE_CHECKS = {
     "string": lambda v: isinstance(v, str),
     "string_or_null": lambda v: v is None or isinstance(v, str),
@@ -55,23 +83,42 @@ _TYPE_CHECKS = {
 
 
 def validate_record(record: Mapping[str, Any]) -> list[str]:
-    """Return a list of problems; empty list means the record validates."""
+    """Return a list of problems; empty list means the record validates.
+
+    A record is validated against the schema it declares. An unknown or
+    missing version is itself a problem, and the record is then checked
+    against the current schema so the rest of what is wrong is named too.
+    """
     problems: list[str] = []
-    for key, kind in SCHEMA["required"].items():
+    declared = record.get("schema_version")
+    schema = SCHEMAS.get(declared) if isinstance(declared, str) else None
+    if schema is None:
+        if "schema_version" in record:
+            problems.append(
+                f"unsupported schema_version {declared!r}; supported: "
+                f"{', '.join(sorted(SCHEMAS))}"
+            )
+        schema = SCHEMA
+    for key, kind in schema["required"].items():
         if key not in record:
             problems.append(f"missing required field {key!r}")
         elif not _TYPE_CHECKS[kind](record[key]):
             problems.append(f"field {key!r} is not of type {kind}")
-    for field, allowed in SCHEMA["enums"].items():
+    for field, allowed in schema["enums"].items():
         if field in record and record[field] not in allowed:
             problems.append(f"field {field!r} value {record[field]!r} not in {allowed}")
     for index, entry in enumerate(record.get("checks", []) or []):
         if not isinstance(entry, dict):
             problems.append(f"checks[{index}] is not an object")
             continue
-        for key, kind in SCHEMA["check_entry_required"].items():
+        for key, kind in schema["check_entry_required"].items():
             if key not in entry:
                 problems.append(f"checks[{index}] missing {key!r}")
             elif not _TYPE_CHECKS[kind](entry[key]):
                 problems.append(f"checks[{index}].{key} is not of type {kind}")
+        for key, allowed in schema.get("check_entry_enums", {}).items():
+            if key in entry and isinstance(entry[key], str) and entry[key] not in allowed:
+                problems.append(
+                    f"checks[{index}].{key} value {entry[key]!r} not in {allowed}"
+                )
     return problems

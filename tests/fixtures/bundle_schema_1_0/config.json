@@ -1,0 +1,1 @@
+{"alpha":0.05,"ceiling_fraction":0.5,"cost_map":{"det_a":"err","det_b":"err","learned":"err","pii_leak":"pii"},"costs":{"abstention":3.0,"err":100.0,"pii":100.0},"costs_redacted":false,"deployment":"fixture-v0.1.0","policy":"CVaRPolicy","scale_friction":0.5,"scale_mitigation":0.3}

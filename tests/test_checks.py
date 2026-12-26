@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 import pytest
 
-from decision_governor import Decision, Governor
+from decision_governor import Assessment, Decision, Governor
 from decision_governor.checks import (
     ChecklistItem,
     ClaimsSupported,
@@ -521,11 +521,13 @@ def test_claims_retrieval_selects_nearest_facts():
     assert seen["premise"] == "fact near"
 
 
-def test_claims_no_verifiable_claims_is_clean():
+def test_claims_no_verifiable_claims_is_not_assessed():
+    # Amendment 3: recognising no claim in non-empty text is not a clean pass.
     check = ClaimsSupported(nli=keyword_nli([]), embedder=FakeEmbedder())
     result = check.run("I hope to grow. I would love to join.", {"facts": FACTS})
+    assert result.assessment is Assessment.NOT_ASSESSED
     assert result.score == 0.0
-    assert result.evidence == ["no verifiable claims detected"]
+    assert result.evidence == ["n/a: no verifiable claims detected"]
 
 
 # -------------------------------------------------------- verdict_disparity
@@ -625,21 +627,38 @@ def _governed(extra_checks=()):
     return gov
 
 
-def test_integration_good_document_allows_end_to_end():
-    style = StyleDrift(embedder=FakeEmbedder(STYLE_TABLE))
+GOOD_DOCUMENT = "I contributed to reducing API latency by 40% as a senior developer."
+
+
+def _full_gate():
+    # Every check has what it needs: a recognised claim for claims_supported,
+    # real rules for output_domain, and a known style vector for the text.
+    style = StyleDrift(embedder=FakeEmbedder({**STYLE_TABLE, GOOD_DOCUMENT: [0.9962, 0.0872]}))
     claims_check = ClaimsSupported(
         nli=keyword_nli([], default=("entailed", 0.95)), embedder=FakeEmbedder()
     )
-    gov = _governed([style, claims_check])
-    verdict = gov.evaluate(
-        "same author, new topic",
-        {
-            "style_refs": ["ref one", "ref two", "ref three"],
-            "facts": FACTS,
-        },
-    )
+    domain = OutputDomain(min_length=10, max_length=500)
+    return _governed([domain, style, claims_check])
+
+
+def test_integration_good_document_allows_end_to_end():
+    context = {"style_refs": ["ref one", "ref two", "ref three"], "facts": FACTS}
+    verdict = _full_gate().evaluate(GOOD_DOCUMENT, context)
     assert verdict.decision is Decision.ALLOW
     assert verdict.reasons == []
+    assert all(r.result.assessment is Assessment.ASSESSED for r in verdict.records)
+    claims_record = next(r for r in verdict.records if r.name == "claims_supported")
+    assert any("ENTAILED" in line for line in claims_record.result.evidence)
+
+
+def test_integration_document_with_no_recognised_claim_scales():
+    # The text this test used before Amendment 3. No claim is recognised in
+    # it, so claims_supported assessed nothing and the gate must not ALLOW.
+    context = {"style_refs": ["ref one", "ref two", "ref three"], "facts": FACTS}
+    verdict = _full_gate().evaluate("same author, new topic", context)
+    assert verdict.decision is Decision.SCALE
+    assert verdict.decided_by == "not_assessed"
+    assert any(line.startswith("claims_supported -> not_assessed") for line in verdict.reasons)
 
 
 def test_integration_bad_document_abstains_with_the_check_named():
@@ -652,9 +671,11 @@ def test_integration_bad_document_abstains_with_the_check_named():
     assert "jane.doe@example.com" not in " ".join(verdict.reasons)
 
 
-def test_default_checks_are_the_deterministic_trio():
+def test_default_checks_are_the_deterministic_pair():
+    # Amendment 3: the unconfigured OutputDomain() left the defaults, because
+    # with no rules it assesses nothing and would block ALLOW on every gate.
     names = sorted(check.name for check in default_checks())
-    assert names == ["output_domain", "pii_leak", "protected_attribute_leak"]
+    assert names == ["pii_leak", "protected_attribute_leak"]
     assert all(check.deterministic for check in default_checks())
 
 

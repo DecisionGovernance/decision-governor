@@ -1,0 +1,1 @@
+{"det_a":{"class":"Fixed","config":{},"deterministic":true,"name":"det_a"},"det_b":{"class":"Fixed","config":{},"deterministic":true,"name":"det_b"},"learned":{"class":"Fixed","config":{},"deterministic":false,"name":"learned"},"pii_leak":{"class":"PIILeak","config":{"custom_terms":[],"patterns":["address","email","phone","ssn"]},"deterministic":true,"name":"pii_leak"}}

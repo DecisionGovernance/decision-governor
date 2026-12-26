@@ -72,6 +72,9 @@ class _ElementCollector(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.elements: list[Element] = []
         self._stack: list[Element] = []
+        # Text that sits outside every element is not attached to anything,
+        # so no check can reason about it. Remember that it was there.
+        self.orphan_text = False
 
     def _record(self, tag: str, attrs: list[tuple[str, str | None]], push: bool) -> None:
         element = Element(
@@ -98,8 +101,12 @@ class _ElementCollector(HTMLParser):
                 break
 
     def handle_data(self, data: str) -> None:
-        if self._stack and data.strip():
+        if not data.strip():
+            return
+        if self._stack:
             self._stack[-1].text += data
+        else:
+            self.orphan_text = True
 
 
 def parse_elements(html: str) -> list[Element]:
@@ -109,6 +116,15 @@ def parse_elements(html: str) -> list[Element]:
     collector.feed(html)
     collector.close()
     return collector.elements
+
+
+def parse_document(html: str) -> tuple[list[Element], bool]:
+    """parse_elements plus one fact the element list cannot carry: whether
+    the document held text outside every element (which no check sees)."""
+    collector = _ElementCollector()
+    collector.feed(html)
+    collector.close()
+    return collector.elements, collector.orphan_text
 
 
 def looks_like_html(text: str) -> bool:

@@ -19,14 +19,52 @@ from decision_governor.instrumentation import _recompute
 from decision_governor.instrumentation.canonical import canonical_bytes, sha256_hex
 from decision_governor.instrumentation.records import now_iso
 from decision_governor.instrumentation.schema import (
-    SCHEMA,
     SCHEMA_VERSION,
+    SCHEMAS,
     validate_record,
 )
 from decision_governor.instrumentation.sinks import Sink
 
 BUNDLE_HASH_RECIPE = "sha256(canonical_bytes(files))"
 _BUNDLE_FILES = ("records.jsonl", "schema.json", "pins.json", "config.json")
+
+
+def bundle_dir_name(version: str) -> str:
+    return f"schema-{version}"
+
+
+def export_all(
+    sink: Sink,
+    out_dir: str | Path,
+    from_ts: str | None = None,
+    to_ts: str | None = None,
+    redact_costs: bool = False,
+) -> dict[str, Path]:
+    """Write one audit bundle per record schema version: {version: path}.
+
+    A bundle is single-version, so each can be verified under the rules
+    its records were decided under. A log holding one version (the usual
+    case) yields one bundle at `out_dir` itself. A log that spans versions
+    (a deployment upgraded mid-log) yields `out_dir/schema-<version>/` for
+    each, so an existing log always stays exportable.
+    """
+    out = Path(out_dir)
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for record in sink.query(from_ts=from_ts, to_ts=to_ts):
+        declared = record.get("schema_version")
+        # A record with an unknown version travels with the current schema,
+        # where verify will name it as a problem instead of dropping it.
+        version = declared if declared in SCHEMAS else SCHEMA_VERSION
+        grouped.setdefault(version, []).append(record)
+    if not grouped:
+        grouped[SCHEMA_VERSION] = []
+    if len(grouped) == 1:
+        ((version, records),) = grouped.items()
+        return {version: _write_bundle(records, out, version, redact_costs)}
+    return {
+        version: _write_bundle(records, out / bundle_dir_name(version), version, redact_costs)
+        for version, records in sorted(grouped.items())
+    }
 
 
 def export(
@@ -36,16 +74,27 @@ def export(
     to_ts: str | None = None,
     redact_costs: bool = False,
 ) -> Path:
-    """Write the audit bundle; the manifest is built last, over the
+    """Write the audit bundle(s) and return `out_dir`.
+
+    With one schema version in the log, `out_dir` IS the bundle. With
+    several, it holds one bundle per version (see export_all, which
+    returns each path).
+    """
+    export_all(sink, out_dir, from_ts=from_ts, to_ts=to_ts, redact_costs=redact_costs)
+    return Path(out_dir)
+
+
+def _write_bundle(
+    records: list[dict[str, Any]], out: Path, version: str, redact_costs: bool
+) -> Path:
+    """One single-version bundle; the manifest is built last, over the
     hashes of everything else."""
-    out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    records = list(sink.query(from_ts=from_ts, to_ts=to_ts))
 
     lines = b"".join(canonical_bytes(record) + b"\n" for record in records)
     (out / "records.jsonl").write_bytes(lines)
 
-    (out / "schema.json").write_bytes(canonical_bytes(SCHEMA))
+    (out / "schema.json").write_bytes(canonical_bytes(SCHEMAS[version]))
 
     pins: dict[str, Any] = {}
     for record in records:
@@ -133,6 +182,7 @@ class VerifyResult:
         self.pins: dict[str, Any] = {}
         self.config_digest_ok = False
         self.notes: list[str] = []
+        self.schema_version: str | None = None
 
     @property
     def passed(self) -> bool:
@@ -181,7 +231,18 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
     try:
         manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        result.problems.append("manifest.json missing — not an audit bundle")
+        nested = sorted(
+            child.name for child in (bundle.iterdir() if bundle.is_dir() else ())
+            if child.is_dir() and (child / "manifest.json").exists()
+        )
+        if nested:
+            result.problems.append(
+                "manifest.json missing — this directory is not itself a bundle: it "
+                f"holds one bundle per schema version ({', '.join(nested)}). Verify "
+                "each one, or run `governor audit verify` on this directory."
+            )
+        else:
+            result.problems.append("manifest.json missing — not an audit bundle")
         return result
     except json.JSONDecodeError as exc:
         result.problems.append(f"manifest.json is not valid JSON ({exc})")
@@ -250,12 +311,18 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
     except json.JSONDecodeError as exc:
         result.problems.append(f"schema.json is not valid JSON ({exc})")
         return result
-    if bundled_schema != SCHEMA:
+    # Both supported versions are recognised explicitly. The bundle's schema
+    # decides which rules apply; nothing is inferred from the records.
+    bundle_version = next(
+        (version for version, schema in SCHEMAS.items() if bundled_schema == schema), None
+    )
+    if bundle_version is None:
         result.problems.append(
-            f"schema.json does not match the supported v{SCHEMA_VERSION} "
-            "record schema"
+            "schema.json does not match a supported record schema "
+            f"(supported: {', '.join(sorted(SCHEMAS))})"
         )
         return result
+    result.schema_version = bundle_version
 
     # Every line is parsed defensively: a syntactically broken stream, a
     # non-object record, or a schema-invalid record must each yield a
@@ -281,6 +348,15 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
             continue
         for problem in validate_record(parsed):
             result.problems.append(f"record {parsed.get('record_id')}: {problem}")
+            schema_ok = False
+        if parsed.get("schema_version") != bundle_version:
+            # A bundle is single-version: a record may not opt into other
+            # rules than the ones the bundle declares.
+            result.problems.append(
+                f"record {parsed.get('record_id')}: schema_version "
+                f"{parsed.get('schema_version')!r} does not match this bundle's "
+                f"schema {bundle_version}"
+            )
             schema_ok = False
         records.append(parsed)
     result.record_count = len(records)
@@ -339,6 +415,14 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
                 "pins.json does not match the check descriptions in records.jsonl"
             )
 
+    if bundle_version == "1.0":
+        # Not read as assessed: the data is simply absent, and the report
+        # must say so rather than let silence look like a clean bill.
+        result.notes.append(
+            f"schema 1.0 bundle: {len(records)} records carry no assessment data; "
+            "verified under the 1.0 rules, which do not include the "
+            "unassessed-blocks-ALLOW clause"
+        )
     if bundle_config.get("costs_redacted"):
         result.notes.append(
             "costs redacted: economic recompute skipped, composition verified"
@@ -397,3 +481,18 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
 
     # Pass 4 — the report string is assembled by VerifyResult.report.
     return result
+
+
+def verify_all(path: str | Path) -> dict[str, VerifyResult]:
+    """Verify a bundle, or every per-version bundle under a directory
+    written by export_all: {bundle path: result}."""
+    root = Path(path)
+    if (root / "manifest.json").exists() or not root.is_dir():
+        return {str(root): verify(root)}
+    nested = sorted(
+        child for child in root.iterdir()
+        if child.is_dir() and (child / "manifest.json").exists()
+    )
+    if not nested:
+        return {str(root): verify(root)}
+    return {str(child): verify(child) for child in nested}

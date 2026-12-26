@@ -1,6 +1,19 @@
 # Changelog
 
 ## [Unreleased]
+Version is 0.2.0.dev0. Registry Amendment 3 (docs/registry-amendment-3.md)
+changes frozen contracts; read its migration note before upgrading.
+
+### Changed (behaviour changes)
+- Unassessed is not passed. `CheckResult` gains `assessment` (assessed, partial, not_assessed, not_applicable; last and defaulted). ALLOW now needs at least one deterministic check marked assessed and no selected check marked partial or not_assessed; otherwise the least strict verdict is SCALE. `decided_by` gains `not_assessed`, recorded only when this rule turned an ALLOW into a SCALE.
+- `skip()` now returns not_assessed. Gates that returned ALLOW on content a check did not inspect now return SCALE. This covers: `claims_supported` with no fact source or no claim recognised in non-empty text; `pii_leak` and `protected_attribute_leak` on images, raw bytes and unknown objects; `output_domain` with no rules; `style_drift` without a usable baseline; the accessibility checks on unreadable input, on elements that are "not statically checkable", and the `axe_core` stub.
+- `pii_leak` and `protected_attribute_leak` read structured data by walking keys and nested values. `str(output)` is still scanned for extra hits and never counts as having read the output.
+- `default_checks()` returns two checks, `pii_leak` and `protected_attribute_leak`. The unconfigured `OutputDomain()` was removed because with no rules it assesses nothing. Callers who want `output_domain` register it with rules. `examples/fastapi_gate.py` now does.
+- Record schema 1.1: every check entry carries a required `assessment`. Bundles written by 0.1.0 (schema 1.0) still verify under the 1.0 rules, and the verify report states that they carry no assessment data. A log that spans schema versions exports as one bundle per version; `governor audit verify` on that directory verifies each.
+- `Verdict.reasons` adds a line for each check that did not fully assess the output.
+- README Part 2 corrected: the example returns SCALE because no claim is recognised in the summary.
+- No cost, weight or threshold changed.
+
 ### Added
 - benchmarks/v1: a locked, synthetic benchmark (claims and unassessed content) with a runner, `python -m benchmarks.v1`, that reports false-allow, false-block, never-assessed and verdict-mix rates with exact 95% intervals. Not shipped in the wheel. No cost, weight or threshold in the library changed.
 

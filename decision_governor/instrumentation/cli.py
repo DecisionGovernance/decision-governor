@@ -7,7 +7,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 
-from decision_governor.instrumentation.audit import export, verify
+from decision_governor.instrumentation.audit import export_all, verify_all
 from decision_governor.instrumentation.sinks import SQLiteSink
 
 
@@ -35,13 +35,22 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.audit_command == "export":
-        out = export(
+        bundles = export_all(
             SQLiteSink(args.db), args.out,
             from_ts=args.from_ts, to_ts=args.to_ts,
             redact_costs=args.redact_costs,
         )
-        print(f"bundle written to {out}")
+        if len(bundles) > 1:
+            print(
+                f"the log holds records of schema versions {', '.join(sorted(bundles))}: "
+                "one bundle per schema version was written"
+            )
+        for version, out in sorted(bundles.items()):
+            print(f"bundle written to {out} (schema {version})")
         return 0
-    result = verify(args.bundle)
-    print(result.report)
-    return 0 if result.passed else 1
+    results = verify_all(args.bundle)
+    for path, result in results.items():
+        if len(results) > 1:
+            print(f"== {path}")
+        print(result.report)
+    return 0 if all(result.passed for result in results.values()) else 1
