@@ -8,6 +8,14 @@
         "set_b_unassessed.jsonl": "a90e627a68947b3cc1bc7afa305089bbf1b8a3154db144effc8862d130af42f5",
         "heldout_v0.2.jsonl": "d6b9b14d5f971359e44c1bdedf68fca6feb04ff8f9a4c9c73c04748c6ecca1c8"
       }
+    },
+    "1.1.0": {
+      "config_sha256": "fef3000182462dfbf65b6584e7cff6e90f18b3de157d48be69bf3c9898298200",
+      "files": {
+        "set_a_claims.jsonl": "704fdd92363fb30cce95d0a60315c9f56ab3d10c4ab6643a65da19f14476c404",
+        "set_b_unassessed.jsonl": "985e4321d1eed47c7339fb330a770f94d0f20cdce1d802a91e19c7c53100d674",
+        "heldout_v0.2.jsonl": "d6b9b14d5f971359e44c1bdedf68fca6feb04ff8f9a4c9c73c04748c6ecca1c8"
+      }
     }
   }
 }

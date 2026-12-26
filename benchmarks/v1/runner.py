@@ -357,6 +357,7 @@ def run_set_b(cases: Sequence[Mapping[str, Any]], config: Mapping[str, Any],
         rows.append({
             "id": case["id"], "scenario": case["scenario"],
             "description": case["description"],
+            "control": bool(case.get("control")), "expected": case["expected"],
             "checks": [check.name for check in checks],
             "outcome": result["outcome"], "verdict": result["verdict"],
             "detail": result["detail"], "evidence": evidence,
@@ -573,6 +574,10 @@ def render_report(results: Results, date: str) -> str:
         "",
         "All cases are synthetic. No real person, company or product is described.",
         "",
+        "## Disclosures",
+        "",
+        *[f"- {note}" for note in config.get("disclosures", [])],
+        "",
         "## Definitions",
         "",
         ("- False-allow: a false text returned ALLOW. A text is false when at least one "
@@ -609,24 +614,33 @@ def render_report(results: Results, date: str) -> str:
     else:
         out += _claims_section(hard)
 
-    b = results.set_b
+    counted = [r for r in results.set_b if not r["control"]]
+    controls = [r for r in results.set_b if r["control"]]
+    extra = f", plus {len(controls)} control" if controls else ""
     out += [
-        f"## Set B, unassessed content ({len(b)} cases)", "",
-        ("Every case holds content that no registered check assessed. The expected "
-        "outcome for all of them is anything except ALLOW."), "",
-        f"- False-allow rate: {fmt_rate(_n(b, outcome='allow'), len(b))}",
+        f"## Set B, unassessed content ({len(counted)} cases{extra})", "",
+        ("Every counted case holds content that no registered check assessed, or that a "
+         "check was not confident about. The expected outcome for all of them is anything "
+         "except ALLOW. Controls are shown and are not counted in any rate."), "",
+        f"- False-allow rate: {fmt_rate(_n(counted, outcome='allow'), len(counted))}",
     ]
     for outcome in ("scale", "abstain", "error"):
         label = outcome.upper() if outcome in VERDICTS else "error"
-        out.append(f"- {label} rate: {fmt_rate(_n(b, outcome=outcome), len(b))}")
-    if _n(b, outcome="not_run"):
-        out.append(f"- not run (needed a model): {_n(b, outcome='not_run')}")
-    out += ["", "| id | scenario | checks | outcome | detail | evidence |",
-            "|---|---|---|---|---|---|"]
-    for row in b:
+        out.append(f"- {label} rate: {fmt_rate(_n(counted, outcome=outcome), len(counted))}")
+    if _n(counted, outcome="not_run"):
+        out.append(f"- not run (needed a model): {_n(counted, outcome='not_run')}")
+    out.append("")
+    for row in controls:
+        met = "as expected" if row["outcome"] == row["expected"] else "NOT as expected"
+        out.append(f"Control {row['id']}: expected {row['expected']}, got {row['outcome']} "
+                   f"({met}). It is not counted in the rates above.")
+    out += ["", "| id | role | scenario | checks | outcome | detail | evidence |",
+            "|---|---|---|---|---|---|---|"]
+    for row in results.set_b:
         out.append(
-            f"| {row['id']} | {row['scenario']} | {', '.join(row['checks'])} | "
-            f"{row['outcome']} | {_cell(row['detail'])} | {_cell(row['evidence']) or 'none'} |"
+            f"| {row['id']} | {'control' if row['control'] else 'counted'} | {row['scenario']} | "
+            f"{', '.join(row['checks'])} | {row['outcome']} | {_cell(row['detail'])} | "
+            f"{_cell(row['evidence']) or 'none'} |"
         )
     out.append("")
 

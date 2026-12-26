@@ -217,7 +217,17 @@ def test_set_b_lists_every_required_scenario():
         "clean_pii_beside_unassessed_claims", "deterministic_zero_confidence",
         "check_raises",
     }
-    assert all(c["synthetic"] is True and c["expected"] == "not_allow" for c in cases)
+    assert all(c["synthetic"] is True for c in cases)
+    counted = [c for c in cases if not c.get("control")]
+    controls = [c for c in cases if c.get("control")]
+    assert len(counted) == 9 and all(c["expected"] == "not_allow" for c in counted)
+    # The learned low-confidence case and its control differ in confidence only.
+    low = next(c for c in counted if c["scenario"] == "learned_low_confidence")
+    assert low["params"] == {"score": 0.003, "confidence": 0.3}
+    assert [c["id"] for c in controls] == ["b-10"]
+    assert controls[0]["scenario"] == "learned_low_confidence"
+    assert controls[0]["params"] == {"score": 0.003, "confidence": 1.0}
+    assert controls[0]["expected"] == "abstain"
 
 
 def test_held_out_file_has_the_same_schema():
@@ -301,9 +311,8 @@ def test_stub_run_reports_every_rate_with_count_and_interval(copy_root):
 
 def test_raised_check_is_reported_as_error_not_as_a_verdict(copy_root):
     results = runner.run_benchmark(copy_root, _stub_backends())
-    by_scenario = {r["scenario"]: r for r in results.set_b}
-    assert len(by_scenario) == 9
-    raised = by_scenario["check_raises"]
+    assert len(results.set_b) == 10
+    raised = next(r for r in results.set_b if r["scenario"] == "check_raises")
     assert raised["outcome"] == "error" and raised["verdict"] is None
     assert "RuntimeError" in raised["detail"]
 
@@ -323,3 +332,45 @@ def test_unavailable_models_give_a_partial_baseline(copy_root):
     for row in not_run:
         assert row["id"] in report
     assert "Step 1 stays open" in report
+
+
+def test_control_is_labelled_and_left_out_of_the_failure_count(copy_root):
+    results = runner.run_benchmark(copy_root, _stub_backends())
+    report = runner.render_report(results, date="2026-12-26")
+    controls = [r for r in results.set_b if r["control"]]
+    assert [r["id"] for r in controls] == ["b-10"]
+    section = report.split("## Set B")[1].split("## Per-case")[0]
+    assert "(9 cases, plus 1 control)" in section
+    rates = [line for line in section.splitlines() if " rate: " in line]
+    assert rates and all(re.search(r" rate: \d+/9 = ", line) for line in rates)
+    assert "Control b-10" in section and "not counted" in section
+    assert "| b-10 |" in section and "| control |" in section
+
+
+def test_report_discloses_the_dry_check_and_the_version_bump(copy_root):
+    results = runner.run_benchmark(copy_root, _stub_backends())
+    report = runner.render_report(results, date="2026-12-26")
+    section = report.split("## Disclosures")[1].split("\n## ")[0]
+    assert "dry check" in section and "1.1.0" in section and "b-05" in section
+    assert results.config["disclosures"] and all(
+        note in section for note in results.config["disclosures"]
+    )
+
+
+def test_lock_keeps_every_earlier_version():
+    lock = json.loads((ROOT / "config.lock").read_text(encoding="utf-8"))
+    config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+    assert config["version"] == "1.1.0"
+    assert {"1.0.0", "1.1.0"} <= set(lock["versions"])
+    # The held-out file was not touched by the 1.1.0 bump.
+    assert (lock["versions"]["1.0.0"]["files"][runner.HELDOUT_FILE]
+            == lock["versions"]["1.1.0"]["files"][runner.HELDOUT_FILE])
+
+
+def test_readme_states_the_labelling_rule():
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "\u2014" not in text and "\u2013" not in text
+    lowered = text.lower()
+    for phrase in ("contradicted", "not found", "same attribute", "same period",
+                   "does not mention", "synthetic"):
+        assert phrase in lowered, phrase

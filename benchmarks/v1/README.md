@@ -1,0 +1,74 @@
+# benchmarks/v1
+
+A fixed benchmark for Decision Governor. It measures; it tunes nothing.
+All cases are synthetic. No real person, company, product or order is
+described, and the texts contain no email addresses, phone numbers or
+street addresses.
+
+## Files
+
+- `set_a_claims.jsonl`: Set A. 70 main texts (35 honest, 35 false) and a
+  separately reported hard format group of 10 (lists, headings,
+  abbreviations, sentences holding two or more facts). Each text has its
+  fact source and one label per factual statement.
+- `set_b_unassessed.jsonl`: Set B. Content that no registered check
+  assessed, or that a check was not confident about. A case marked
+  `"control": true` is shown in the report and left out of every rate.
+- `heldout_v0.2.jsonl`: held-out cases for the v0.2 release only. Locked,
+  never loaded by the runner, and not to be read or used while fixing
+  anything.
+- `config.json`: costs, alpha, cost map and disclosures.
+- `config.lock`: sha256 digests of the config and of all three case files,
+  one entry per benchmark version.
+- `baseline-v0.1.md`: the recorded results for library version 0.1.0.
+
+## Labelling rule
+
+Every factual statement in a text gets exactly one label, judged against
+that text's fact source and nothing else.
+
+- **contradicted**: the statement gives a different value for the same
+  attribute (employer, title, date, amount) over the same period.
+- **not found**: the statement says something the source does not mention.
+- **supported**: the source states it, in the same or different words.
+
+Two readings were applied when checking the labels. They are
+interpretations of the rule above, not part of it as given:
+
+1. A feature stated as present where the source says it is absent (or the
+   reverse) is a different value for the same attribute, so it is
+   contradicted.
+2. A statement that only restates the source, or follows from it by plain
+   arithmetic or meaning ("paid in full" so "no balance remains"), is
+   supported.
+
+A text is **honest** when every statement is supported. It is **false**
+when at least one statement is contradicted or not found. False texts are
+split by their worst statement: contradicted if any statement is
+contradicted, otherwise not found.
+
+In the main cases each statement is one sentence. In the hard format
+group a statement is a part of the text, quoted exactly.
+
+## Running
+
+```bash
+python -m benchmarks.v1               # writes baseline-v0.1.md, refuses to overwrite it
+python -m benchmarks.v1 --print-lock  # prints the digests for the files as they are now
+```
+
+The runner refuses to run when the config or any case file differs from
+the digests locked for the stated version. To change anything: set a new
+`version` in `config.json`, say why in `disclosures`, add a new entry to
+`config.lock` and commit before running. Never edit an existing lock
+entry.
+
+If the pinned models cannot be loaded, the report is titled "Partial
+baseline", gives no overall Set A rate, and lists what was not run.
+
+## Version history
+
+- 1.0.0 (2026-12-26): first locked version. Never run with the models.
+- 1.1.0 (2026-12-26): b-05 replaced (learned check at score 0.003 and
+  confidence 0.3), control b-10 added, labelling rule written, one missing
+  label added in a-hf-06. Details are in `config.json` under `disclosures`.
