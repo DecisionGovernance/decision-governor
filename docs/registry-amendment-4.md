@@ -176,7 +176,9 @@ A second consequence: `snapshot()` counts non-ALLOW judgments per check, and
 a degraded judge is now judged ALLOW by the policy, so an outage no longer
 shows in the monitor's per-check line. It shows in the verdicts
 (`decided_by` is `not_assessed`) and in the evidence. Counting it in the
-monitor is on the proposal list, not implemented.
+monitor is on the proposal list, not implemented. (Done later the same day:
+`snapshot()` now counts not-assessed, partial and low-confidence results per
+check. See the CHANGELOG.)
 
 ### The judge's evidence is masked
 

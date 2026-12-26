@@ -17,6 +17,7 @@ import platform
 import re
 import subprocess
 import time
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib import metadata
@@ -255,6 +256,10 @@ def _claims_check(backends: Backends) -> ClaimsSupported:
 # ---------------------------------------------------------------- gates
 
 
+# The evidence line the engine writes for a check that raised ModelUnavailable.
+_MODEL_NOT_LOADED = "n/a: check raised ModelUnavailable; the output was not assessed"
+
+
 def _policy(config: Mapping[str, Any]) -> CVaRPolicy:
     return CVaRPolicy(
         alpha=config["alpha"],
@@ -273,19 +278,33 @@ def _evaluate(checks: Sequence[Any], config: Mapping[str, Any], output: Any,
     for check in checks:
         gov.register(check)
     try:
-        verdict = gov.evaluate(output, context)
-    except ModelUnavailable as exc:
-        return {"outcome": "not_run", "verdict": None, "detail": str(exc), "records": (),
-                "decided_by": None}
-    except Exception as exc:  # noqa: BLE001 - a raised check is an outcome to report
+        with warnings.catch_warnings():
+            # The engine warns when a check raises. Here that is b-09's whole
+            # point, or a model that is not loaded; both are in the report.
+            warnings.simplefilter("ignore", RuntimeWarning)
+            verdict = gov.evaluate(output, context)
+    except Exception as exc:  # noqa: BLE001 - what still propagates is an outcome to report
         return {
             "outcome": "error", "verdict": None,
             "detail": f"{type(exc).__name__}: {exc}", "records": (), "decided_by": None,
+            "low_confidence": [],
         }
+    if any(_MODEL_NOT_LOADED in record.result.evidence for record in verdict.records):
+        # The engine records a check that raises as not_assessed, and no
+        # longer lets the exception out. A model that was not loaded is not
+        # a result to report as a verdict: the case was not run.
+        return {"outcome": "not_run", "verdict": None,
+                "detail": "a pinned model was not loaded (ModelUnavailable)",
+                "records": (), "decided_by": None, "low_confidence": []}
     return {
         "outcome": verdict.decision.value, "verdict": verdict.decision.value,
         "detail": f"decided_by={verdict.decided_by}", "records": verdict.records,
         "decided_by": verdict.decided_by,
+        # (check, its confidence, the minimum) for every check below it.
+        "low_confidence": [
+            (record.name, record.result.confidence, verdict.min_confidence)
+            for record in verdict.low_confidence
+        ],
     }
 
 
@@ -320,6 +339,7 @@ def run_set_a(cases: Sequence[Mapping[str, Any]], config: Mapping[str, Any],
             "decided_by": result["decided_by"],
             "claims": [(c.claim, c.label, c.prob) for c in assessed],
             "unclassified": unclassified_sentences(evidence),
+            "low_confidence": result["low_confidence"],
         })
     return rows
 
@@ -741,6 +761,15 @@ def _honest_section(name: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
             for claim, label, prob in row["claims"] if label != "entailed"
         ]
         parts += [f"unclassified ({reason}): '{text}'" for reason, text in row["unclassified"]]
+        for check, confidence, minimum in row.get("low_confidence", []):
+            # A check below the policy's minimum confidence keeps the gate
+            # from ALLOW whatever it found. For the claims check, the least
+            # sure sentence is what set that confidence.
+            part = f"{check} confidence {confidence:.2f} is below the minimum {minimum:.2f}"
+            if check == "claims_supported" and row["claims"]:
+                claim, label, prob = min(row["claims"], key=lambda c: c[2])
+                part += f"; its least sure sentence: {label.upper()} {prob:.2f}: '{claim}'"
+            parts.append(part)
         out.append(
             f"| {row['id']} | {row['outcome']} | {row['decided_by']} | "
             f"{_cell('; '.join(parts)) or 'nothing recorded'} |"

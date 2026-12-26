@@ -429,7 +429,9 @@ masked).
 - Low-confidence results (step 4). A deterministic check returning score 1 at
   confidence 0 still returns ALLOW. Done on December 26, 2026, as Registry
   Amendment 4 (`docs/registry-amendment-4.md`): it now returns ABSTAIN.
-- Checks that raise (step 9).
+- Checks that raise (step 9). Done on December 26, 2026, without an
+  amendment: a check that raises is recorded as score 0, confidence 0,
+  `not_assessed`, using the field this amendment added. See the CHANGELOG.
 - The adversarial example gate's keyword guard still reads `str(output)`. It
   only ever receives strings from the corpus and is left as it is.
 - The LLM judge's degraded result was unchanged here. The second follow-up

@@ -348,12 +348,42 @@ def test_a_later_run_is_labelled_and_never_called_the_baseline(copy_root):
     assert "Baseline v0.1:" not in later.splitlines()[0]
 
 
-def test_raised_check_is_reported_as_error_not_as_a_verdict(copy_root):
+def test_raised_check_is_a_scale_verdict_naming_the_exception_type_only(copy_root):
+    # Was test_raised_check_is_reported_as_error_not_as_a_verdict: b-09 ended
+    # the evaluation with an exception and was reported as "error". The engine
+    # now records a check that raises as not_assessed, so b-09 is a verdict.
     results = runner.run_benchmark(copy_root, _stub_backends())
     assert len(results.set_b) == 15
     raised = next(r for r in results.set_b if r["scenario"] == "check_raises")
-    assert raised["outcome"] == "error" and raised["verdict"] is None
-    assert "RuntimeError" in raised["detail"]
+    assert raised["outcome"] == "scale" and raised["verdict"] == "scale"
+    assert raised["detail"] == "decided_by=ceiling"
+    assert raised["evidence"] == (
+        "bench_raises: n/a: check raised RuntimeError; the output was not assessed"
+    )
+    assert "synthetic failure" not in raised["evidence"]
+    assert not [r for r in results.set_b if r["outcome"] == "error"]
+
+
+def test_what_stopped_it_names_low_confidence(copy_root):
+    # Every sentence entailed, the model 0.72 sure: honest texts go to SCALE
+    # through the minimum confidence, and the table must say so.
+    backends = runner.Backends(
+        kind="stub", nli=lambda premise, hypothesis: ("entailed", 0.72),
+        embedder=_StubEmbedder(), reason="test double",
+    )
+    results = runner.run_benchmark(copy_root, backends)
+    honest = [r for r in results.set_a if r["kind"] == "honest" and not r["unclassified"]]
+    assert honest and all(
+        r["outcome"] == "scale" and r["decided_by"] == "low_confidence" for r in honest
+    )
+    report = runner.render_report(results, date="2026-12-26", label="A later run")
+    assert "nothing recorded" not in report
+    row = next(line for line in report.splitlines()
+               if line.startswith(f"| {honest[0]['id']} | scale | low_confidence |"))
+    assert (
+        "claims_supported confidence 0.72 is below the minimum 0.80; its least sure "
+        "sentence: ENTAILED 0.72: '"
+    ) in row
 
 
 def test_unavailable_models_give_a_partial_baseline(copy_root):

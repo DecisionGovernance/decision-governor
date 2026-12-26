@@ -8,6 +8,17 @@ class GovernorError(Exception):
     """Base class for all Decision Governor errors."""
 
 
+class IntegrityFailure(GovernorError):
+    """Something a verdict depends on is not what it was pinned to be.
+
+    The one kind of error from inside a check that the engine does not turn
+    into a not-assessed result: it always propagates out of evaluate() and
+    @gate. A model file that does not match its hash is not an outage, and
+    carrying on at SCALE would hide it. `checks._models.PinVerificationError`
+    is the built-in case.
+    """
+
+
 class NoChecksRegistered(GovernorError):
     def __init__(self) -> None:
         super().__init__(

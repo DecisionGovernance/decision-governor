@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import functools
 import uuid
+import warnings
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from typing import Any, ParamSpec
 
 from decision_governor.core.errors import (
+    IntegrityFailure,
     InvalidPolicy,
     NoChecksRegistered,
     NoLogConfigured,
@@ -25,7 +27,7 @@ from decision_governor.core.policy import (
     checked_min_confidence,
 )
 from decision_governor.core.results import CheckRecord, GateResult, Verdict
-from decision_governor.core.types import Assessment, Check, Decision
+from decision_governor.core.types import Assessment, Check, CheckResult, Decision
 
 P = ParamSpec("P")
 
@@ -61,6 +63,60 @@ def _min_confidence(policy: Any) -> float:
     return checked_min_confidence(declared)
 
 
+def _failed(check_name: str, what: str) -> CheckResult:
+    """The result recorded for a check that gave no usable result.
+
+    Score 0: a failure is not evidence of a violation. Confidence 0 and
+    not_assessed: it is not evidence of anything, and not_assessed is what
+    keeps the gate from ALLOW under any policy. `what` names a type and
+    nothing else. An exception message, or a value a check returned, can
+    hold private data, and evidence is stored in the log.
+    """
+    try:
+        # For the developer: the traceback is gone, so say that it happened.
+        warnings.warn(
+            f"check {check_name!r} {what}; it is recorded as not_assessed and "
+            "the gate cannot return ALLOW",
+            RuntimeWarning,
+            stacklevel=4,
+        )
+    except Warning:
+        # Warnings turned into errors (python -W error) must not turn this
+        # path back into a crash: the result below is still recorded.
+        pass
+    return CheckResult(
+        score=0.0,
+        confidence=0.0,
+        evidence=[f"n/a: check {what}; the output was not assessed"],
+        assessment=Assessment.NOT_ASSESSED,
+    )
+
+
+def _run_check(check: Check, output: Any, context: Mapping[str, Any]) -> CheckResult:
+    """Run one check so that a failure inside it neither crashes the
+    evaluation nor passes.
+
+    A check that raises, or that returns anything other than a CheckResult,
+    is recorded as score 0, confidence 0, not_assessed. Two things still
+    propagate: an IntegrityFailure (a pinned model file that does not match
+    its hash), and anything that is not an Exception (KeyboardInterrupt,
+    SystemExit, GeneratorExit).
+
+    Not covered: a check that hangs. There is no timeout here.
+    """
+    try:
+        result = check.run(output, context)
+    except IntegrityFailure:
+        raise
+    except Exception as exc:  # noqa: BLE001 - any failure of a check is not_assessed
+        return _failed(check.name, f"raised {type(exc).__name__}")
+    if not isinstance(result, CheckResult):
+        return _failed(
+            check.name, f"returned {type(result).__name__}, not a CheckResult"
+        )
+    return result
+
+
 def _compose(records: Sequence[CheckRecord]) -> Decision:
     det = [r.decision for r in records if r.deterministic]
     nondet = [r.decision for r in records if not r.deterministic]
@@ -81,7 +137,13 @@ def _compose(records: Sequence[CheckRecord]) -> Decision:
 
 
 class Governor:
-    """Registry of checks plus the evaluate() that composes their verdicts."""
+    """Registry of checks plus the evaluate() that composes their verdicts.
+
+    A check that raises or returns no CheckResult does not end the
+    evaluation: see _run_check. Errors from the policy, from an unknown or
+    missing check and from the log write are not check failures and still
+    raise.
+    """
 
     def __init__(
         self,
@@ -134,7 +196,7 @@ class Governor:
 
         records: list[CheckRecord] = []
         for check in selected:
-            result = check.run(output, ctx)
+            result = _run_check(check, output, ctx)
             judged = self.policy.judge(check.name, result, ctx)
             records.append(CheckRecord(check.name, check.deterministic, result, judged))
 
@@ -290,6 +352,12 @@ def gate(
     `facts` extracts the fact source from the wrapped function's kwargs;
     this is how claims_supported gets its ground truth in G-3 without the
     gate knowing anything about NLI.
+
+    The wrapped function runs first, so whatever it does has been done
+    before any check looks at its output. A check that fails then gives a
+    GateResult whose verdict is SCALE at least (see _run_check); read the
+    decision before using the output. An exception from the function
+    itself, from `facts`, or an IntegrityFailure from a check propagates.
     """
 
     def decorator(fn: Callable[P, Any]) -> Callable[P, GateResult]:

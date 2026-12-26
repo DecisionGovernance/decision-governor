@@ -27,7 +27,7 @@ from typing import Any, Protocol
 import numpy as np
 from numpy.typing import NDArray
 
-from decision_governor.core.errors import GovernorError
+from decision_governor.core.errors import GovernorError, IntegrityFailure
 
 PINS: dict[str, dict[str, str | None]] = {
     "nli": {
@@ -121,7 +121,11 @@ class PinNotFrozen(GovernorError):
         )
 
 
-class PinVerificationError(GovernorError):
+class PinVerificationError(IntegrityFailure):
+    """An integrity failure, not an outage: the engine lets it propagate
+    out of evaluate() and @gate instead of recording a not-assessed
+    result (see core.errors.IntegrityFailure)."""
+
     def __init__(self, name: str, expected: str, actual: str) -> None:
         super().__init__(
             f"model {name!r} failed hash verification: pinned sha256 "

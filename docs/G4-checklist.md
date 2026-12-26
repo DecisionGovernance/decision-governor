@@ -161,3 +161,7 @@ record, including INCOMPLETE bundles. Thirteen tests that named 1.1 as the
 current version now name 1.2. Evidence: full suite 981 passed; 29 mutations
 of the new paths applied to a temporary copy, all caught by
 `tests/test_confidence.py`.
+
+Monitor (December 26, 2026): `snapshot()` counts not-assessed, partial and
+low-confidence results per check, so an LLM judge outage or a check that
+raised is visible. No record schema change. Full suite 1044 passed.
