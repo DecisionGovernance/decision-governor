@@ -2,9 +2,20 @@
 schema-v1.0 dict. A pure function, deliberately separated from writing,
 so tests can assert record shape without a database.
 
-The context itself never enters the record — only its digest over the
-digestible view. Raw payloads (fact sources, style refs, tool-call
-objects) stay with the caller.
+The context itself never enters the record, only its digest over the
+digestible view. Fact sources, style refs and tool-call objects are not
+copied into the record as such.
+
+That is not the same as "no caller text reaches the log", which this
+docstring used to imply. Each check's evidence IS stored in the record,
+and evidence can quote the output and the facts:
+- claims_supported quotes every tested sentence, its nearest facts and
+  every unclassified sentence, with whatever the pii_leak patterns and the
+  caller's custom terms match masked first, and nothing else masked.
+- pii_leak quotes only masked matches.
+- An LLM judge check stores the prompt it sent, which holds the output
+  unmasked, and the judge's raw reply.
+- A custom check stores whatever it puts in its evidence.
 """
 from __future__ import annotations
 

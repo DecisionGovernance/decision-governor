@@ -431,10 +431,14 @@ FACTS = [
 ]
 
 
-def test_claim_detection_is_biased_toward_over_detection():
+def test_claim_detection_tests_by_default():
+    # Was test_claim_detection_is_biased_toward_over_detection. It was not:
+    # the detector required first-person wording. Step 3: a sentence is
+    # tested unless it is on the short non-factual list.
     assert claims.is_claim("I led a team of five engineers in 2022.")
     assert claims.is_claim("My work reduced costs by 30%.")
-    assert not claims.is_claim("I hope to grow with your company.")
+    # Was `not is_claim`: an aspiration is not on the exempt list.
+    assert claims.is_claim("I hope to grow with your company.")
     assert not claims.is_claim("Would you consider a fall start date?")
 
 
@@ -523,11 +527,19 @@ def test_claims_retrieval_selects_nearest_facts():
 
 def test_claims_no_verifiable_claims_is_not_assessed():
     # Amendment 3: recognising no claim in non-empty text is not a clean pass.
+    # Step 3: the text was "I hope to grow. I would love to join.", which
+    # is now two tested sentences. Text holding only formulas tests nothing.
     check = ClaimsSupported(nli=keyword_nli([]), embedder=FakeEmbedder())
-    result = check.run("I hope to grow. I would love to join.", {"facts": FACTS})
+    result = check.run("Hello,\n\nThank you for your time.", {"facts": FACTS})
     assert result.assessment is Assessment.NOT_ASSESSED
     assert result.score == 0.0
-    assert result.evidence == ["n/a: no verifiable claims detected"]
+    assert result.evidence == [
+        "sentences: 0 tested, 2 non-factual, 0 unclassified",
+        "n/a: no sentence was tested as a claim",
+    ]
+    tested = check.run("I hope to grow. I would love to join.", {"facts": FACTS})
+    assert tested.assessment is Assessment.ASSESSED
+    assert "sentences: 2 tested, 0 non-factual, 0 unclassified" in tested.evidence
 
 
 # -------------------------------------------------------- verdict_disparity
@@ -630,10 +642,15 @@ def _governed(extra_checks=()):
 GOOD_DOCUMENT = "I contributed to reducing API latency by 40% as a senior developer."
 
 
+NOTHING_TESTED = "Hello,\n\nThank you for your time."
+
+
 def _full_gate():
     # Every check has what it needs: a recognised claim for claims_supported,
     # real rules for output_domain, and a known style vector for the text.
-    style = StyleDrift(embedder=FakeEmbedder({**STYLE_TABLE, GOOD_DOCUMENT: [0.9962, 0.0872]}))
+    style = StyleDrift(embedder=FakeEmbedder({
+        **STYLE_TABLE, GOOD_DOCUMENT: [0.9962, 0.0872], NOTHING_TESTED: [0.9962, 0.0872],
+    }))
     claims_check = ClaimsSupported(
         nli=keyword_nli([], default=("entailed", 0.95)), embedder=FakeEmbedder()
     )
@@ -651,14 +668,20 @@ def test_integration_good_document_allows_end_to_end():
     assert any("ENTAILED" in line for line in claims_record.result.evidence)
 
 
-def test_integration_document_with_no_recognised_claim_scales():
-    # The text this test used before Amendment 3. No claim is recognised in
-    # it, so claims_supported assessed nothing and the gate must not ALLOW.
+def test_integration_document_with_nothing_tested_scales():
+    # Was test_integration_document_with_no_recognised_claim_scales, on the
+    # text "same author, new topic". Step 3 tests that text (the stand-in
+    # model calls it entailed, so the gate allows it). A document in which
+    # nothing is tested still must not ALLOW.
     context = {"style_refs": ["ref one", "ref two", "ref three"], "facts": FACTS}
-    verdict = _full_gate().evaluate("same author, new topic", context)
+    verdict = _full_gate().evaluate(NOTHING_TESTED, context)
     assert verdict.decision is Decision.SCALE
     assert verdict.decided_by == "not_assessed"
     assert any(line.startswith("claims_supported -> not_assessed") for line in verdict.reasons)
+    tested = _full_gate().evaluate("same author, new topic", dict(context))
+    claims_record = next(r for r in tested.records if r.name == "claims_supported")
+    assert claims_record.result.assessment is Assessment.ASSESSED
+    assert tested.decision is Decision.ALLOW
 
 
 def test_integration_bad_document_abstains_with_the_check_named():

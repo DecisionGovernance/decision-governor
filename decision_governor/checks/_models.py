@@ -74,6 +74,12 @@ class PinnedTextEmbedder:
     def describe(self) -> dict[str, str | None]:
         return {**describe("embedding"), "modality": self.modality}
 
+    def exceeds_limit(self, text: str) -> str | None:
+        """Why `text` is longer than the model reads, or None. The pinned
+        encoder cuts silently at its limit, so two texts that differ only
+        after it get the same vector."""
+        return embedding_exceeds(text)
+
 
 # Both shipped embedding checks share this stateless lazy instance, so the
 # pinned model is loaded and memoized exactly once by ``load``.
@@ -204,6 +210,30 @@ def load(name: str) -> Any:
     verify(name, model_dir)
     _cache[name] = _load_backend(name, model_dir)
     return _cache[name]
+
+
+def nli_exceeds(premise: str, hypothesis: str) -> str | None:
+    """Why this premise and hypothesis are too long for the pinned NLI
+    model, or None. The limit is the model's own position range
+    (config.max_position_embeddings). The pipeline neither refuses nor
+    cuts a longer input: it runs it, slower and less sure with length."""
+    backend = load("nli")
+    limit = int(backend.model.config.max_position_embeddings)
+    tokens = len(backend.tokenizer(premise, hypothesis)["input_ids"])
+    if tokens > limit:
+        return f"{tokens} tokens, the model accepts {limit}"
+    return None
+
+
+def embedding_exceeds(text: str) -> str | None:
+    """Why `text` is longer than the pinned embedding model reads, or
+    None. The limit is the encoder's max_seq_length."""
+    backend = load("embedding")
+    limit = int(backend.max_seq_length)
+    tokens = len(backend.tokenizer(text)["input_ids"])
+    if tokens > limit:
+        return f"{tokens} tokens, the model reads {limit}"
+    return None
 
 
 def freeze(name: str, resolve_revision: Callable[[str], str] | None = None) -> dict[str, str]:

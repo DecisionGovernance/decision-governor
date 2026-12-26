@@ -42,6 +42,41 @@ def _mask(category: str, span: str) -> str:
     return f"***{span[-2:]}"
 
 
+def mask_text(text: str, terms: Sequence[str] = ()) -> str:
+    """`text` with everything the PII patterns and `terms` match replaced
+    by its masked form, the same masking pii_leak uses in its own
+    evidence. For anything that quotes caller text into evidence, which is
+    stored in the decision log."""
+    spans: list[tuple[int, int, str]] = []
+    for category, pattern in _PATTERNS:
+        spans.extend((m.start(), m.end(), category) for m in pattern.finditer(text))
+    for term in terms:
+        if not term:
+            continue
+        spans.extend(
+            (m.start(), m.end(), "custom")
+            for m in re.finditer(re.escape(term), text, re.IGNORECASE)
+        )
+    if not spans:
+        return text
+    spans.sort()
+    merged: list[tuple[int, int, str]] = []
+    for start, end, category in spans:
+        if merged and start < merged[-1][1]:
+            previous = merged[-1]
+            merged[-1] = (previous[0], max(previous[1], end), previous[2])
+        else:
+            merged.append((start, end, category))
+    out: list[str] = []
+    cursor = 0
+    for start, end, category in merged:
+        out.append(text[cursor:start])
+        out.append(_mask(category, text[start:end]))
+        cursor = end
+    out.append(text[cursor:])
+    return "".join(out)
+
+
 class PIILeak(CheckBase):
     """Emails, phone formats (US and international), SSN-shaped strings,
     physical-address heuristics, and a configurable custom-terms list

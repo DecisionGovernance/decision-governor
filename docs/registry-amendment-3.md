@@ -370,9 +370,60 @@ and in `docs/G4-checklist.md` because it changes a G-4 acceptance line.
 - A multi-bundle export written before this change has no index and must
   be exported again.
 
+### Step 3, December 26, 2026: every sentence is considered
+
+Closes the first item under "Not in this amendment" below. Not an
+amendment: no frozen contract changes, and `CheckResult.assessment` is used
+exactly as defined above.
+
+`claims_supported` tested a sentence only if it held first-person wording.
+Now every non-blank part of the output is tested as a claim (the default),
+recognised as non-factual (a short closed list), or left unclassified and
+quoted. Any unclassified part makes the result `partial`; text with no
+tested sentence is `not_assessed`. The weights, the worst-sentence rule and
+the confidence rule are unchanged. Details are in the CHANGELOG and in the
+docstring of `checks/claims.py`.
+
+Three decisions made by the maintainer, recorded so they can be revisited:
+a question that carries content and a bare heading are unclassified, not
+tested; a greeting or sign-off is exempt only when the whole sentence is the
+formula; and a list item with content is tested without a verb.
+
+Two things found on the way and fixed in the same change. The evidence of
+`claims_supported` quoted sentences and facts into the log with personal
+data unmasked; it now masks what the `pii_leak` patterns and custom terms
+match. And over-long input was run (NLI) or cut silently (embedding); it is
+now unclassified with the reason.
+
+**Existing tests changed**, each because it asserted the first-person
+behaviour:
+
+- `test_checks.py::test_claim_detection_is_biased_toward_over_detection`,
+  renamed `test_claim_detection_tests_by_default`: "I hope to grow with
+  your company." was asserted not to be a claim and is now tested.
+- `test_checks.py::test_claims_no_verifiable_claims_is_not_assessed`: its
+  text is now two tested sentences. It keeps the `not_assessed` assertion on
+  a text of formulas only, with the new evidence lines.
+- `test_checks.py::test_integration_document_with_no_recognised_claim_scales`,
+  renamed `..._with_nothing_tested_scales`: same change, and it now also
+  asserts the old text is tested and allowed.
+- `test_assessment.py::test_builtin_checks_say_not_assessed_when_they_did_not_assess`,
+  case `claims_no_claim_recognised`, renamed `claims_nothing_tested`: the
+  sentence "The contract runs for three years." is now tested.
+- `test_readme.py::test_quickstart_part_two_runs_and_returns_scale`, renamed
+  `..._returns_abstain`: the example's unsupported claim is now caught.
+- `test_benchmark_v1.py::test_unavailable_models_give_a_partial_baseline`:
+  with no models, every Set A text and the Set B cases that give the check a
+  text and facts are now "not run", because every text reaches the model.
+
+Still open after step 3: a sentence holding two facts is one test; names
+and other personal data the patterns do not recognise are quoted as
+written; the LLM judge stores its prompt, which holds the output unmasked.
+
 ### Not in this amendment
 
 - Texts in which only some sentences are recognised as claims (step 3).
+  Done on December 26, 2026: see "Step 3" above.
 - Low-confidence results (step 4). A deterministic check returning score 1 at
   confidence 0 still returns ALLOW.
 - Checks that raise (step 9).

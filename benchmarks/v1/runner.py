@@ -16,6 +16,7 @@ import json
 import platform
 import re
 import subprocess
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib import metadata
@@ -32,6 +33,7 @@ from decision_governor.checks import (
     ProtectedAttributeLeak,
     _models,
 )
+from decision_governor.checks.pii import mask_text
 from decision_governor.inclusive import AltTextPresence, ContrastArithmetic, LabelAssociation
 from decision_governor.instrumentation.canonical import digest_of
 from decision_governor.risk import CostStructure, CVaRPolicy
@@ -155,9 +157,28 @@ def assessed_claims(evidence: Sequence[str]) -> list[AssessedClaim]:
     return found
 
 
+# Since step 3 the check also writes, after the claim lines:
+#   sentences: N tested, N non-factual, N unclassified
+#   n/a: unclassified (<reason>): '<sentence>'
+_UNCLASSIFIED_LINE = re.compile(r"^n/a: unclassified \((?P<reason>.*?)\): '(?P<text>.*)'$", re.DOTALL)
+
+
+def unclassified_sentences(evidence: Sequence[str]) -> list[tuple[str, str]]:
+    """(reason, sentence) for each sentence the check left unclassified."""
+    found = []
+    for line in evidence:
+        match = _UNCLASSIFIED_LINE.match(line)
+        if match:
+            found.append((match.group("reason"), match.group("text")))
+    return found
+
+
 def _claim_for(statement: str, assessed: Sequence[AssessedClaim]) -> AssessedClaim | None:
+    # The check masks personal data in what it quotes (the model still sees
+    # the original), so a statement is looked for as written and as masked.
+    masked = mask_text(statement)
     for item in assessed:
-        if statement in item.claim:
+        if statement in item.claim or masked in item.claim:
             return item
     return None
 
@@ -209,10 +230,26 @@ def pinned_backends() -> Backends:
     return Backends("pinned")
 
 
+# How much model work a run did. Counted inside the check's own two model
+# seams, so it is the same count whichever backend is in use.
+MODEL_CALLS = {"nli_calls": 0, "embedding_calls": 0, "texts_embedded": 0}
+
+
+class _CountingClaims(ClaimsSupported):
+    def _entail(self, premise: str, hypothesis: str) -> tuple[str, float]:
+        MODEL_CALLS["nli_calls"] += 1
+        return super()._entail(premise, hypothesis)
+
+    def _embed(self, texts: list[str]) -> Any:
+        MODEL_CALLS["embedding_calls"] += 1
+        MODEL_CALLS["texts_embedded"] += len(texts)
+        return super()._embed(texts)
+
+
 def _claims_check(backends: Backends) -> ClaimsSupported:
     if backends.kind == "pinned":
-        return ClaimsSupported()
-    return ClaimsSupported(nli=backends.nli, embedder=backends.embedder)
+        return _CountingClaims()
+    return _CountingClaims(nli=backends.nli, embedder=backends.embedder)
 
 
 # ---------------------------------------------------------------- gates
@@ -238,15 +275,17 @@ def _evaluate(checks: Sequence[Any], config: Mapping[str, Any], output: Any,
     try:
         verdict = gov.evaluate(output, context)
     except ModelUnavailable as exc:
-        return {"outcome": "not_run", "verdict": None, "detail": str(exc), "records": ()}
+        return {"outcome": "not_run", "verdict": None, "detail": str(exc), "records": (),
+                "decided_by": None}
     except Exception as exc:  # noqa: BLE001 - a raised check is an outcome to report
         return {
             "outcome": "error", "verdict": None,
-            "detail": f"{type(exc).__name__}: {exc}", "records": (),
+            "detail": f"{type(exc).__name__}: {exc}", "records": (), "decided_by": None,
         }
     return {
         "outcome": verdict.decision.value, "verdict": verdict.decision.value,
         "detail": f"decided_by={verdict.decided_by}", "records": verdict.records,
+        "decided_by": verdict.decided_by,
     }
 
 
@@ -278,6 +317,9 @@ def run_set_a(cases: Sequence[Mapping[str, Any]], config: Mapping[str, Any],
             "first_person": bool(_FIRST_PERSON.search(case["text"])),
             "outcome": result["outcome"], "verdict": result["verdict"],
             "detail": result["detail"], "statements": statements,
+            "decided_by": result["decided_by"],
+            "claims": [(c.claim, c.label, c.prob) for c in assessed],
+            "unclassified": unclassified_sentences(evidence),
         })
     return rows
 
@@ -410,6 +452,7 @@ class Results:
     env: dict[str, str]
     set_a: list[dict[str, Any]] = field(default_factory=list)
     set_b: list[dict[str, Any]] = field(default_factory=list)
+    stats: dict[str, Any] = field(default_factory=dict)
 
 
 def _version(package: str) -> str:
@@ -447,6 +490,14 @@ def _environment() -> dict[str, str]:
 def run_benchmark(root: Path, backends: Backends) -> Results:
     config = check_lock(root)
     entry = lock_entry(root)
+    for key in MODEL_CALLS:
+        MODEL_CALLS[key] = 0
+    started = time.perf_counter()
+    set_a = run_set_a(load_cases(root, SET_A_FILE), config, backends)
+    after_a = time.perf_counter()
+    calls_a = dict(MODEL_CALLS)
+    set_b = run_set_b(load_cases(root, SET_B_FILE), config, backends)
+    finished = time.perf_counter()
     return Results(
         mode=backends.kind,
         reason=backends.reason,
@@ -455,8 +506,12 @@ def run_benchmark(root: Path, backends: Backends) -> Results:
         file_digests=entry["files"],
         pins={name: _models.describe(name) for name in ("nli", "embedding")},
         env=_environment(),
-        set_a=run_set_a(load_cases(root, SET_A_FILE), config, backends),
-        set_b=run_set_b(load_cases(root, SET_B_FILE), config, backends),
+        set_a=set_a,
+        set_b=set_b,
+        stats={
+            "set_a": calls_a, "total": dict(MODEL_CALLS),
+            "seconds_set_a": after_a - started, "seconds_total": finished - started,
+        },
     )
 
 
@@ -572,7 +627,7 @@ def _partial_section(name: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
         "texts need the models and were not run."),
         "",
         (f"Texts that never reached a model: {len(ran)} (counts only: {counts}). These "
-        "are the texts in which the check detected no claim, so they are not a sample "
+        "are the texts in which the check tested no sentence, so they are not a sample "
         "of Set A and no rate is drawn from them."),
         "",
         "Not run: " + (", ".join(r["id"] for r in not_run) or "none"),
@@ -582,6 +637,82 @@ def _partial_section(name: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
 
 def _cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _stats_lines(results: Results) -> list[str]:
+    stats = results.stats
+    if not stats:
+        return []
+    a, total = stats["set_a"], stats["total"]
+    return [
+        (f"- model calls, Set A: {a['nli_calls']} NLI calls, {a['embedding_calls']} embedding "
+        f"calls over {a['texts_embedded']} texts"),
+        (f"- model calls, whole run: {total['nli_calls']} NLI calls, "
+        f"{total['embedding_calls']} embedding calls over {total['texts_embedded']} texts"),
+        (f"- time taken, models already loaded: Set A {stats['seconds_set_a']:.1f} s, "
+        f"whole run {stats['seconds_total']:.1f} s"),
+    ]
+
+
+_REASON_GROUPS = (
+    ("heading", "a heading or label"),
+    ("question", "a question"),
+    ("greeting or sign-off", "a greeting or sign-off"),
+    ("too long for a model", "longer than"),
+    ("no words", "no words"),
+)
+
+
+def _reason_group(reason: str) -> str:
+    for name, prefix in _REASON_GROUPS:
+        if reason.startswith(prefix) or prefix in reason:
+            return name
+    return "other"
+
+
+def _honest_section(name: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Every honest text that did not return ALLOW, with what stopped it."""
+    honest = [r for r in rows if r["kind"] == "honest"]
+    stopped = [r for r in honest if r["outcome"] != "allow"]
+    out = [f"### Honest texts not allowed, {name} ({len(stopped)} of {len(honest)})", ""]
+    # SCALE only because a part was unclassified: the assessment clause is
+    # what turned an ALLOW into this SCALE.
+    only_unclassified = [
+        r for r in stopped
+        if r["outcome"] == "scale" and r["decided_by"] == "not_assessed" and r["unclassified"]
+    ]
+    out.append(
+        "- Honest texts at SCALE only because a part was unclassified (every tested "
+        f"sentence would have allowed them): {fmt_rate(len(only_unclassified), len(honest))}"
+    )
+    by_group: dict[str, int] = {}
+    for row in only_unclassified:
+        for group in sorted({_reason_group(reason) for reason, _ in row["unclassified"]}):
+            by_group[group] = by_group.get(group, 0) + 1
+    for group, _ in (*_REASON_GROUPS, ("other", "")):
+        if by_group.get(group):
+            out.append(f"  - with an unclassified {group}: {by_group[group]}")
+    if len(only_unclassified) > 0:
+        out.append("  - a text with two kinds is counted under each")
+    out.append("")
+    if not stopped:
+        return out
+    out += ["| id | outcome | decided by | what stopped it |", "|---|---|---|---|"]
+    for row in stopped:
+        if row["outcome"] in ("not_run", "error"):
+            out.append(f"| {row['id']} | {row['outcome']} |  | {_cell(row['detail'])} |")
+            continue
+        parts = [
+            f"{label.upper()} {prob:.2f}: '{claim}'"
+            for claim, label, prob in row["claims"] if label != "entailed"
+        ]
+        parts += [f"unclassified ({reason}): '{text}'" for reason, text in row["unclassified"]]
+        out.append(
+            f"| {row['id']} | {row['outcome']} | {row['decided_by']} | "
+            f"{_cell('; '.join(parts)) or 'nothing recorded'} |"
+        )
+    out.append("")
+    return out
 
 
 def _what_was_run(results: Results, date: str) -> list[str]:
@@ -608,6 +739,7 @@ def _what_was_run(results: Results, date: str) -> list[str]:
         ("- Set A gate: pii_leak and claims_supported, each text given its own fact source. "
         "off_voice is priced in the config and unused (style_drift is not in the gate)."),
         f"- {HELDOUT_FILE}: locked, not run. Reserved for the v0.2 release.",
+        *_stats_lines(results),
         "",
         "All cases are synthetic. No real person, company or product is described.",
         "",
@@ -714,7 +846,7 @@ def render_report(results: Results, date: str, label: str = "Baseline v0.1") -> 
     if partial:
         out += _partial_section("the main cases", main)
     else:
-        out += _claims_section(main) + _breakdowns(main)
+        out += _claims_section(main) + _breakdowns(main) + _honest_section("main cases", main)
 
     out += [f"## Set A, hard format group ({len(hard)} texts, reported separately)", "",
             ("Lists, headings, abbreviations and sentences holding two or more facts. A "
@@ -724,7 +856,7 @@ def render_report(results: Results, date: str, label: str = "Baseline v0.1") -> 
     if partial:
         out += _partial_section("the hard format group", hard)
     else:
-        out += _claims_section(hard)
+        out += _claims_section(hard) + _honest_section("hard format group", hard)
 
     out += _set_b_section(results.set_b)
 

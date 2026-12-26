@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
@@ -66,13 +67,53 @@ def test_quickstart_part_two_block_is_valid_python():
     compile(block, "README.md::quickstart-part-2", "exec")
 
 
-def test_quickstart_part_two_runs_and_returns_scale(tmp_path, monkeypatch):
+class _RecordedNLI:
+    """Stands in for the pinned NLI pipeline, giving the answers the real
+    model gave when the README example was run on 2026-12-26."""
+
+    ANSWERS = MappingProxyType({
+        "The contract runs for three years and renews annually.": ("neutral", 0.9956299066543579),
+        "The contract lasts three years.": ("entailment", 0.9975110292434692),
+    })
+
+    class tokenizer:  # mirrors the pipeline's attribute
+        def __new__(cls, text, text_pair=None):
+            return {"input_ids": (text + " " + (text_pair or "")).split()}
+
+    class model:
+        class config:
+            max_position_embeddings = 512
+
+    def __call__(self, pair):
+        label, score = self.ANSWERS[pair["text_pair"]]
+        return [[{"label": label, "score": score}]]
+
+
+class _RecordedEmbedder:
+    max_seq_length = 256
+
+    class tokenizer:
+        def __new__(cls, text):
+            return {"input_ids": text.split()}
+
+    def encode(self, items):
+        return [[1.0, 0.0, 0.0] for _ in items]
+
+
+def test_quickstart_part_two_runs_and_returns_abstain(tmp_path, monkeypatch):
     """Part 2 as printed, after Part 1 (it reuses DemoLLM).
 
-    No claim is recognised in the example summary, so claims_supported
-    assessed nothing and the gate must not ALLOW (Amendment 3). No model is
-    loaded on this path, so the block runs without the [llm] extra.
+    Was test_quickstart_part_two_runs_and_returns_scale: before step 3 the
+    summary held no first-person wording, nothing was tested, and the gate
+    returned SCALE. Now the sentence is tested and the unsupported claim is
+    caught. The pinned models are replaced by stand-ins that give the
+    answers recorded from the real models, so the block runs without the
+    [llm] extra; the engine, policy and check are the real ones.
     """
+    from decision_governor.checks import _models
+
+    backends = {"nli": _RecordedNLI(), "embedding": _RecordedEmbedder()}
+    monkeypatch.setattr(_models, "load", lambda name: backends[name])
     monkeypatch.chdir(tmp_path)
     namespace: dict[str, object] = {"__name__": "__readme__"}
     part_one, part_two = _quickstart_blocks()
@@ -81,13 +122,27 @@ def test_quickstart_part_two_runs_and_returns_scale(tmp_path, monkeypatch):
 
     result = namespace["result"]
     assert isinstance(result, GateResult)
-    assert result.decision is Decision.SCALE
-    assert result.verdict.decided_by == "not_assessed"
-    assert any(line.startswith("claims_supported -> not_assessed") for line in result.reasons)
-    # The prose around the block says what the block does.
+    assert result.decision is Decision.ABSTAIN
+    (reason,) = result.reasons
+    # The two comments printed beside the block are what the block prints.
+    assert reason.startswith(
+        "claims_supported -> abstain (score=0.597, confidence=0.996): "
+        "'The contract runs for three years and renews annually.' -> NEUTRAL 1.00 "
+    )
     text = README.read_text(encoding="utf-8")
     part_two_prose = text[text.index("### Part 2"):text.index("## Why this exists")]
-    assert "returns `SCALE`" in part_two_prose and "not caught" in part_two_prose
+    assert "print(result.decision.value)   # abstain" in part_two_prose
+    shown = part_two_prose.split("print(result.reasons)          # ")[1].split(" ...\n")[0]
+    assert len(shown) > 100 and reason.startswith(shown)
+    assert "returns `ABSTAIN`" in part_two_prose
+    # ...and the prose's second claim: the supported rewording is allowed.
+    assert '"The contract lasts three years."' in part_two_prose
+    gov = namespace["gov"]
+    allowed = gov.evaluate(
+        "The contract lasts three years.", {"facts": "The contract runs for three years."},
+        checks=["claims_supported", "pii_leak"],
+    )
+    assert allowed.decision is Decision.ALLOW
 
 
 def test_facts_receives_the_wrapped_calls_kwargs():

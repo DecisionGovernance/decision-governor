@@ -104,7 +104,7 @@ Swap `DemoLLM` for your own client and the gate is unchanged — it governs the 
 
 ### Part 2 — model-backed claim verification
 
-`claims_supported` tests the claims it recognises in the output against *your* supplied fact source, using pinned models whose hashes are checked at load. Today it recognises first-person statements only ("I led a team of five"), and it says so when it recognises none. It is **not** in the base install:
+`claims_supported` tests every sentence of the output against *your* supplied fact source, using pinned models whose hashes are checked at load. A sentence is tested whoever or whatever it is about. The only sentences it does not test are a short list of formulas (a greeting, thanks, a sign-off, a simple question or offer with no name, number or date in it) and the ones it cannot put to a model as a statement, such as a bare heading or a question that carries a fact. Those last are *unclassified*: they are quoted in the evidence and make the result `partial`, so the gate cannot `ALLOW`. It is **not** in the base install:
 
 ```console
 $ pip install "decision-governor[llm]"
@@ -142,13 +142,18 @@ def summarize(llm, source_document: str) -> str:
     return llm.complete(f"Summarize: {source_document}")
 
 result = summarize(DemoLLM(), source_document="The contract runs for three years.")
-print(result.decision.value)   # scale
-print(result.reasons)          # claims_supported -> not_assessed: n/a: no verifiable claims detected
+print(result.decision.value)   # abstain
+print(result.reasons)          # claims_supported -> abstain (score=0.597, confidence=0.996): 'The contract runs for three years and renews annually.' -> NEUTRAL 1.00 ...
 ```
 
-This example returns `SCALE`, and it is worth reading why. The summary says the contract "renews annually", which the source does not say. That sentence has no first-person wording, so the check recognises no claim in it and reports `not_assessed`. A gate holding a check that did not assess the output cannot return `ALLOW`, so the summary is sent to a person. It is not caught: the check never tested the sentence. Recognising claims like this one is not built yet.
+This example returns `ABSTAIN` (recorded with the pinned models on 2026-12-26). The summary says the contract "renews annually", which the source does not say. The sentence is tested whole against the source, the model answers *neutral* (not supported, not contradicted) with probability 0.996, and at these costs an unsupported claim is priced above abstaining. Change the summary to "The contract lasts three years." and the same gate returns `ALLOW`: that sentence is entailed by the source.
 
-Claims are checked against the fact source only. `claims_supported` never consults the open world, and never authorizes: as a learned check it can tighten a verdict, never relax one.
+What this check does and does not do:
+
+- One sentence is one test. A sentence holding two facts is tested whole; here the true half ("runs for three years") did not rescue the unsupported half.
+- Claims are checked against the fact source only. `claims_supported` never consults the open world, and never authorizes: as a learned check it can tighten a verdict, never relax one.
+- The evidence quotes each tested sentence, the facts it was compared with, and each unclassified sentence, and evidence is stored in the decision log. Before anything is quoted, whatever the `pii_leak` patterns and your custom terms match is masked; nothing else is. The models are given the original text. Pass the same custom terms to `ClaimsSupported(mask_terms=...)` that you pass to `PIILeak`, or put them in `context["custom_terms"]`.
+- A sentence too long for a model (with its facts, more than the NLI model's 512 tokens, or more than the 256 tokens the embedding model reads) is not tested and is reported as unclassified.
 
 ## Why this exists
 

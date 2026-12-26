@@ -299,13 +299,17 @@ def test_every_builtin_check_reports_unreadable_input_as_not_assessed(check, exp
     (StyleDrift(embedder=StubEmbedder()), "Some text.", {"style_refs": ["only one"]}),
     (claims_check(), "I led a team of five.", {}),
     (claims_check(), "I led a team of five.", {"facts": ["   "]}),
-    (claims_check(), "The contract runs for three years.", {"facts": ["It runs for three years."]}),
+    # Step 3: was "The contract runs for three years.", which the old
+    # first-person detector did not recognise. That sentence is now tested.
+    # Text in which nothing is tested is still not_assessed.
+    (claims_check(), "Hello,\n\nThank you for your time.\n\nBest regards,",
+     {"facts": ["It runs for three years."]}),
     (ContrastArithmetic(), HTML_CLASS_STYLED, {}),
     (AxeCoreCheck(), "<p>anything</p>", {}),
     (AltTextPresence(), "a < b but <notatag> here", {}),
 ], ids=[
     "domain_no_rules", "style_no_refs", "style_one_ref", "claims_no_facts",
-    "claims_empty_facts", "claims_no_claim_recognised", "contrast_class_styled",
+    "claims_empty_facts", "claims_nothing_tested", "contrast_class_styled",
     "axe_stub", "alt_unrecognised_markup",
 ])
 def test_builtin_checks_say_not_assessed_when_they_did_not_assess(check, output, context):

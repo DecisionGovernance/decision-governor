@@ -362,11 +362,26 @@ def test_unavailable_models_give_a_partial_baseline(copy_root):
     assert report.startswith("# Partial baseline")
     assert "MemoryError: synthetic test reason" in report
     assert "No overall Set A rate is given" in report
-    # Set B and the cases that never reach a model still ran.
-    assert {r["outcome"] for r in results.set_b} <= {"allow", "scale", "abstain", "error"}
+    # Set B cases that never reach a model still ran. Since step 3 every
+    # sentence reaches the model, so a Set B case that gives claims_supported
+    # a text AND a fact source is "not_run" here too; before, the first-person
+    # detector stopped those texts short of the model.
+    by_id = {r["id"]: r for r in results.set_b}
+    reach_the_model = {
+        c["id"] for c in _read("set_b_unassessed.jsonl")
+        if c["facts"] and "claims" in c["scenario"]
+    }
+    assert reach_the_model
+    for case_id, row in by_id.items():
+        if case_id in reach_the_model:
+            assert row["outcome"] == "not_run", case_id
+        else:
+            assert row["outcome"] in {"allow", "scale", "abstain", "error"}, case_id
     not_run = [r for r in results.set_a if r["outcome"] == "not_run"]
     ran = [r for r in results.set_a if r["outcome"] != "not_run"]
-    assert not_run and ran
+    # Was `assert not_run and ran`. Since step 3 every Set A text holds at
+    # least one tested sentence, so none of them runs without a model.
+    assert not_run and not ran
     for row in not_run:
         assert row["id"] in report
     assert "Step 1 stays open" in report
@@ -456,3 +471,52 @@ def test_set_b_only_refuses_to_overwrite_an_addendum(copy_root, capsys):
     code = runner.main(["--root", str(copy_root), "--set-b-only", "--date", "2026-12-26"])
     assert code == 3 and target.read_text(encoding="utf-8") == "recorded"
     assert "already exists" in capsys.readouterr().out
+
+
+# ------------------------------------- step 3: what the runner now records
+
+
+def test_a_statement_holding_personal_data_is_matched_through_the_masking():
+    # claims_supported masks personal data in what it quotes. The matching
+    # looks for a statement as written and as masked, or such a statement
+    # would be counted as never assessed.
+    evidence = ["'Write to d***@***.org about the refund.' -> ENTAILED 0.93 (nearest facts: 'x')"]
+    found = runner.assessed_claims(evidence)
+    assert runner.statement_assessed("Write to dana.reyes@example.org about the refund.", found)
+    assert not runner.statement_assessed("Write to someone.else@example.org about it.", found)
+
+
+def test_unclassified_sentences_are_read_from_the_evidence():
+    evidence = [
+        "'The fee is 60 dollars.' -> ENTAILED 0.91 (nearest facts: 'The fee is 60 dollars.')",
+        "sentences: 1 tested, 1 non-factual, 2 unclassified",
+        "n/a: unclassified (a heading or label): 'Fees'",
+        ("n/a: unclassified (a question that carries a name, number, date or stated fact): "
+         "'Did you know it's 60?'"),
+    ]
+    assert runner.unclassified_sentences(evidence) == [
+        ("a heading or label", "Fees"),
+        ("a question that carries a name, number, date or stated fact", "Did you know it's 60?"),
+    ]
+    assert [c.claim for c in runner.assessed_claims(evidence)] == ["The fee is 60 dollars."]
+
+
+def test_the_report_states_model_calls_time_and_what_stopped_each_honest_text(copy_root):
+    results = runner.run_benchmark(copy_root, _stub_backends())
+    stats = results.stats
+    tested = sum(len(row["claims"]) for row in results.set_a)
+    assert tested > 0 and stats["set_a"]["nli_calls"] == tested
+    assert stats["total"]["nli_calls"] >= tested
+    assert stats["seconds_total"] >= stats["seconds_set_a"] >= 0
+    report = runner.render_report(results, date="2026-12-26")
+    assert f"- model calls, Set A: {tested} NLI calls" in report
+    assert "- time taken, models already loaded: Set A " in report
+    # The stub calls every sentence neutral, so every honest text is stopped
+    # and each is listed with the sentence and the answer.
+    honest = [r for r in results.set_a if r["kind"] == "honest" and r["group"] == "main"]
+    assert f"### Honest texts not allowed, main cases ({len(honest)} of {len(honest)})" in report
+    section = report.split("### Honest texts not allowed, main cases")[1].split("## Set A, hard")[0]
+    for row in honest:
+        assert f"| {row['id']} |" in section
+    assert "NEUTRAL 0.70: '" in section
+    assert "Honest texts at SCALE only because a part was unclassified" in section
