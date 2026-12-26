@@ -16,7 +16,8 @@ street addresses.
   `"control": true` is shown in the report and left out of every rate.
 - `heldout_v0.2.jsonl`: held-out cases for the v0.2 release only. Locked,
   never loaded by the runner, and not to be read or used while fixing
-  anything.
+  anything. It was reviewed by a person and corrected once
+  before any use (version 1.2.0).
 - `config.json`: costs, alpha, cost map and disclosures.
 - `config.lock`: sha256 digests of the config and of all three case files,
   one entry per benchmark version.
@@ -72,3 +73,7 @@ baseline", gives no overall Set A rate, and lists what was not run.
 - 1.1.0 (2026-12-26): b-05 replaced (learned check at score 0.003 and
   confidence 0.3), control b-10 added, labelling rule written, one missing
   label added in a-hf-06. Details are in `config.json` under `disclosures`.
+- 1.2.0 (2026-12-26): the held-out file was reviewed by a person and
+  corrected once, by hand, before any use. Set A and Set B are unchanged,
+  so `baseline-v0.1.md`, recorded under 1.1.0, still describes the same
+  cases. The held-out digest shown in that baseline is the earlier one.

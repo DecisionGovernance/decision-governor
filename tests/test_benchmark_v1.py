@@ -360,11 +360,16 @@ def test_report_discloses_the_dry_check_and_the_version_bump(copy_root):
 def test_lock_keeps_every_earlier_version():
     lock = json.loads((ROOT / "config.lock").read_text(encoding="utf-8"))
     config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
-    assert config["version"] == "1.1.0"
-    assert {"1.0.0", "1.1.0"} <= set(lock["versions"])
+    assert config["version"] == "1.2.0"
+    assert {"1.0.0", "1.1.0", "1.2.0"} <= set(lock["versions"])
+    files = {v: lock["versions"][v]["files"] for v in ("1.0.0", "1.1.0", "1.2.0")}
     # The held-out file was not touched by the 1.1.0 bump.
-    assert (lock["versions"]["1.0.0"]["files"][runner.HELDOUT_FILE]
-            == lock["versions"]["1.1.0"]["files"][runner.HELDOUT_FILE])
+    assert files["1.0.0"][runner.HELDOUT_FILE] == files["1.1.0"][runner.HELDOUT_FILE]
+    # 1.2.0 changed the held-out file only: the cases the 1.1.0 baseline
+    # ran on are byte-identical.
+    assert files["1.1.0"][runner.HELDOUT_FILE] != files["1.2.0"][runner.HELDOUT_FILE]
+    for name in runner.RUN_FILES:
+        assert files["1.1.0"][name] == files["1.2.0"][name]
 
 
 def test_readme_states_the_labelling_rule():
@@ -372,5 +377,6 @@ def test_readme_states_the_labelling_rule():
     assert "\u2014" not in text and "\u2013" not in text
     lowered = text.lower()
     for phrase in ("contradicted", "not found", "same attribute", "same period",
-                   "does not mention", "synthetic"):
+                   "does not mention", "synthetic", "reviewed by a person",
+                   "corrected once"):
         assert phrase in lowered, phrase
