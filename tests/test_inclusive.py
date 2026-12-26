@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from decision_governor import Decision, Governor
+from decision_governor import Assessment, Decision, Governor
 from decision_governor.inclusive import (
     AltTextPresence,
     AxeCoreCheck,
@@ -80,15 +80,34 @@ def test_alt_empty_is_flagged_with_the_decorative_caveat():
 
 
 def test_alt_skips_on_non_html_and_on_no_images():
+    # Text with no markup was not assessed; that half is unchanged.
     no_html = AltTextPresence().run("A plain text summary.", {})
     assert no_html.score == 0.0 and "n/a: output is not HTML" in no_html.evidence[0]
+    assert no_html.assessment is Assessment.NOT_ASSESSED
+    # Amendment 3 follow-up: a page the check fully understands, with no
+    # image in it, is ASSESSED with nothing found. It is not a skip.
     no_imgs = AltTextPresence().run("<p>no images here</p>", {})
-    assert no_imgs.score == 0.0 and "n/a: no images" in no_imgs.evidence[0]
+    assert no_imgs.score == 0.0 and no_imgs.assessment is Assessment.ASSESSED
+    assert not any(line.startswith("n/a") for line in no_imgs.evidence)
+
+
+# CLEAN_HTML with the label wrapped round its input instead of tied to it by
+# id. Only the label check understands `id`, so for the alt check the
+# original fixture is now partly unread (follow-up to Amendment 3).
+CLEAN_HTML_NO_ID = CLEAN_HTML.replace(
+    '<label for="em">Email</label><input id="em" type="email">',
+    '<label>Email <input type="email"></label>',
+)
 
 
 def test_alt_clean_doc_passes():
-    result = AltTextPresence().run(CLEAN_HTML, {})
+    assert CLEAN_HTML_NO_ID != CLEAN_HTML
+    result = AltTextPresence().run(CLEAN_HTML_NO_ID, {})
     assert result.score == 0.0 and result.evidence == []
+    assert result.assessment is Assessment.ASSESSED
+    # The original fixture: its image still passes, and the id is named.
+    original = AltTextPresence().run(CLEAN_HTML, {})
+    assert original.score == 0.0 and original.assessment is Assessment.PARTIAL
 
 
 # --------------------------------------------------- contrast_arithmetic
@@ -228,10 +247,15 @@ def test_unlabeled_input_fires_with_identifying_evidence():
     assert "name=q" in result.evidence[0]
 
 
-def test_only_excluded_types_means_skip_not_pass():
+def test_only_excluded_types_is_assessed_with_nothing_found():
+    # Was test_only_excluded_types_means_skip_not_pass, which asserted only
+    # the "n/a" wording. Follow-up to Amendment 3: a form the check fully
+    # understands, holding only inputs that need no label, was assessed.
     html = '<form><input type="hidden" name="csrf"><input type="submit"></form>'
     result = LabelAssociation().run(html, {})
-    assert "n/a: no labelable form controls" in result.evidence[0]
+    assert result.assessment is Assessment.ASSESSED and result.score == 0.0
+    assert "no labelable form controls" in result.evidence[0]
+    assert not result.evidence[0].startswith("n/a")
 
 
 # ----------------------------------------------------------- axe shell
@@ -281,11 +305,26 @@ def test_checks_register_at_abstain_grade_via_normal_cost_mapping():
     assert any("alt_text_presence" in reason for reason in verdict.reasons)
 
 
-# CLEAN_HTML with a text colour on <body>, so every text-bearing element
-# (the label included) has both colours statically known.
-FULLY_STATIC_HTML = CLEAN_HTML.replace(
-    'style="background-color: #ffffff"', 'style="color: #333333; background-color: #ffffff"'
-)
+# A page every one of the three checks fully understands: both colours set
+# inline on <body>, an image with alt text, and no form. (Form controls are
+# not on the contrast check's list, so a page with a form cannot be fully
+# assessed by this gate; see test_html_with_a_form_scales_on_this_gate.)
+FULLY_STATIC_HTML = """\
+<html><body style="color: #333333; background-color: #ffffff">
+  <img src="logo.png" alt="Acme logo">
+  <p>Your order has shipped.</p>
+</body></html>
+"""
+
+
+def test_html_with_a_form_scales_on_this_gate():
+    form_page = FULLY_STATIC_HTML.replace(
+        "</body>", '<form><label>Email <input type="email"></label></form></body>'
+    )
+    verdict = _inclusive_gate().evaluate(form_page)
+    assert verdict.decision is Decision.SCALE
+    assert any(line.startswith("contrast_arithmetic -> partial") for line in verdict.reasons)
+    assert not any(line.startswith("label_association") for line in verdict.reasons)
 
 
 def test_clean_html_is_allowed_through_the_same_gate():

@@ -18,9 +18,20 @@ the normal cost mapping like any other check:
 | `label_association` | every labelable form control has an accessible label via `label[for]`, `aria-label`, `aria-labelledby`, or a wrapping `<label>` | 1.3.1 / 4.1.2 |
 
 All three parse with the standard library's `html.parser` (no `bs4`,
-keeping the base install's no-heavy-deps promise), are tolerant of the
-imperfect HTML LLMs actually generate, and skip with a stated reason on
-non-HTML output rather than guessing.
+keeping the base install's no-heavy-deps promise) and do not crash on the
+imperfect HTML LLMs actually generate.
+
+Since Registry Amendment 3 and its follow-up, each check also says how much
+of the document it understood. A check reports `assessed` only when every
+tag, attribute and inline style property in the document is on the short
+list it fully understands. Anything else gives `partial`: a `<style>` or
+`<link>` element, a `class`, an `id` (outside the label check), `<font>`,
+`bgcolor`, a script, a comment, a custom or unknown element, a repeated
+attribute, or an inline style property other than `color` and
+`background-color`. Output that is not HTML is `not_assessed`. A `partial`
+or `not_assessed` result blocks ALLOW, so the least strict verdict is SCALE.
+A violation found is still reported in every case. The lists are short on
+purpose, so most HTML styled for real mail clients will be sent to a person.
 
 ## What v0.1 does NOT cover
 

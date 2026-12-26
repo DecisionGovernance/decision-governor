@@ -12,7 +12,18 @@ changes frozen contracts; read its migration note before upgrading.
 - Record schema 1.1: every check entry carries a required `assessment`. Bundles written by 0.1.0 (schema 1.0) still verify under the 1.0 rules, and the verify report states that they carry no assessment data. A log that spans schema versions exports as one bundle per version; `governor audit verify` on that directory verifies each.
 - `Verdict.reasons` adds a line for each check that did not fully assess the output.
 - README Part 2 corrected: the example returns SCALE because no claim is recognised in the summary.
-- No cost, weight or threshold changed.
+- No cost, weight or threshold changed. One new constant: `MAX_WALK_DEPTH = 32` in `checks/_base.py`, the nesting depth at which the structured-data walk stops and reports the output as only partly read.
+
+### Changed after review (follow-up to Amendment 3, same day)
+A review of the change above found unread content still reaching ALLOW. These corrections tighten it; the amendment document is updated to match.
+- An object with a `.text` attribute is searched and returns `partial`; before, its other fields were ignored and it counted as assessed. Pass the text itself to have it fully assessed.
+- A string, or a `str` subclass, that declares a non-text modality (on itself or through `context["output_modality"]`) is `not_assessed`.
+- `claims_supported` returns `not_applicable` only for a plain string that is empty or whitespace. An object whose `.text` was tested returns `partial`.
+- The accessibility checks use an allowlist. A page is `assessed` only when every tag, attribute and inline style property is on the short list the check understands (inline style: `color` and `background-color` only). Everything else is `partial`, including `<style>`, `<link>`, `class`, `id` (except in the label check), `<font>`, `bgcolor`, scripts, comments, custom and unknown elements, and repeated attributes. A repeated attribute is read by its first value, as browsers do. Text with no markup is `not_assessed`. These checks no longer return `not_applicable`. A fully listed page with nothing to check is `assessed`. Expect most HTML styled for real mail clients to return `partial`.
+- `extract_text()` warns when it falls back to `str()`.
+- `inclusive/axe.py` documents that registering the stub blocks ALLOW.
+- Scope stated in the README and amendment: the promise covers built-in checks. A custom check vouches for itself unless it sets `assessment`.
+- Still open, for the next step: `governor audit verify` on a directory with a stale bundle beside per-version bundles, a per-version bundle with a missing manifest, and the unassessed clause under a custom policy.
 
 ### Added
 - benchmarks/v1: a locked, synthetic benchmark (claims and unassessed content) with a runner, `python -m benchmarks.v1`, that reports false-allow, false-block, never-assessed and verdict-mix rates with exact 95% intervals. Not shipped in the wheel. No cost, weight or threshold in the library changed.

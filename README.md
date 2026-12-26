@@ -178,7 +178,11 @@ The bundle is self-contained — records, schema, model pins, policy config, and
 
 v0.1 ships check libraries for **text, structured, and HTML outputs** — but the engine gates *anything*. The bundled [`examples/agent_tool_gate.py`](examples/agent_tool_gate.py) governs **agent tool calls**: an email to an allowlisted domain sails through; a mid-size refund `SCALE`s to manager approval; an instruction that arrived *inside retrieved content* pointing at an off-list address is `ABSTAIN`ed — a structural prompt-injection defense based on provenance, not content matching; an irreversible deletion `SCALE`s to soft-delete. Four proposals, four fates, all replayable from the audit bundle.
 
-Bring your own domain through two small protocols — a `Check` is ~15 lines; a custom `Embedder` opens non-text modalities. Outputs the shipped checks cannot inspect are never crashed on and never `ALLOW`'d: they skip with stated reasons, and the gate caps at `SCALE`. The system's answer to the unknown is structural humility.
+Bring your own domain through two small protocols: a `Check` is about 15 lines, and a custom `Embedder` opens non-text modalities.
+
+**What the shipped checks promise about content they did not read.** Every check result says what the check did with the output: `assessed`, `partial`, `not_assessed` or `not_applicable`. `ALLOW` needs at least one deterministic check that assessed the output, and no check in the gate that did not. A shipped check counts as having assessed only a plain string, or structured data (dicts, lists, tuples, sets) it walked completely. Images, raw bytes, unknown objects and anything declaring a non-text modality are `not_assessed`. An object with a `.text` attribute is `partial`, because its other fields were not read: if you hold a response object, pass its text to the gate. The HTML checks assess a page only when every tag, attribute and inline style in it is on the short list they understand; anything else is `partial`. In all these cases the least strict verdict is `SCALE`.
+
+This promise covers the shipped checks. A custom check vouches for itself: `assessment` defaults to `assessed`, so a check you write that returns a clean result without inspecting its input still supports `ALLOW`. Return `self.skip(reason)`, or set `assessment="not_assessed"`, whenever your check did not look. Two further gaps are open and tracked: a check that raises ends the evaluation with an exception, and a result at very low confidence is not yet treated as unassessed.
 
 ## What's in the box (v0.1.0)
 

@@ -67,40 +67,34 @@ bundle per schema version, and the export output says so.
 clause in its own code, for 1.1 records only. It still imports nothing from
 the engine or `risk/cvar.py`.
 
-**8. `skip()` returns `not_assessed`.** `not_applicable` is used only where a
-check can prove it, each use covered by a test:
-
-- `claims_supported` on empty text.
-- The three accessibility checks on text that contains no `<` character.
-- `alt_text_presence` when the parsed document has no `<img>` and no other
-  image-like element.
-- `label_association` when the parsed document has no form control, or only
-  hidden, submit and button inputs, and no custom control.
+**8. `skip()` returns `not_assessed`.** `not_applicable` has exactly one use
+among the built-in checks, covered by a test: `claims_supported` on a plain
+string that is empty or only whitespace. (As first written, this amendment
+also used it in the accessibility checks. The follow-up below removed those
+uses, because none of them was provable.)
 
 Everything else is `not_assessed` or `partial`:
 
 - `claims_supported`: no fact source, an empty fact source, a non-text output,
-  or no claim recognised in non-empty text.
+  no claim recognised in non-empty text (`not_assessed`); an object whose
+  `.text` was tested (`partial`).
 - `pii_leak` and `protected_attribute_leak`: images, raw bytes, objects of
-  unknown type, and any output that declares a non-text modality.
+  unknown type, and any output that declares a non-text modality
+  (`not_assessed`); an object read through its `.text` (`partial`).
 - `output_domain`: no rules configured, or rules that cannot be evaluated on
   the output it was given.
 - `style_drift`: modality mismatch, or fewer than two style references.
-- `contrast_arithmetic`: no text-bearing element found, no element with both
-  colours statically known (`not_assessed`); some elements not statically
-  checkable, or text outside any element (`partial`).
-- `alt_text_presence`: image-like elements it does not read (`svg`, `canvas`,
-  `picture`, `object`, `embed`, `area`, `input type=image`, `role=img`).
-- `label_association`: any custom control (`role=textbox` and similar,
-  `contenteditable`).
+- The three accessibility checks: see the follow-up below.
 - `axe_core`: always, until the adapter is built.
 
-**9. `str(output)` is never proof of reading.** The deterministic text checks
-read a string, an object's `.text`, or structured data (mappings, lists,
-tuples, sets) by walking keys and nested values. A type the walk does not
-handle, a cycle or excess depth gives `partial`. The old `str()` scan is kept
-as an extra source of hits, so nothing caught before is missed, and it never
-counts as assessment.
+**9. `str(output)` is never proof of reading.** Only two things can be
+assessed by the deterministic text checks: a string, and structured data
+(mappings, lists, tuples, sets) that the walker reads completely, keys and
+nested values alike. A type the walk does not handle, a cycle or excess depth
+(more than `MAX_WALK_DEPTH`, 32 levels) gives `partial`. An object with a
+`.text` attribute is searched and returns `partial`, because its other fields
+were not read. The old `str()` scan is kept as an extra source of hits, so
+nothing caught before is missed, and it never counts as assessment.
 
 ### Behaviour changes
 
@@ -121,6 +115,78 @@ counts as assessment.
     (every element's colours statically known) and gains the original
     snippet, whose label text has no known colour, as a SCALE case.
   - `test_default_checks_are_the_deterministic_trio` now expects the pair.
+
+### Follow-up, December 26, 2026
+
+A review of the first implementation found paths to ALLOW for content that
+was not read. The maintainer directed these corrections the same day. They
+tighten the amendment and change no cost, weight or threshold.
+
+**Objects.** An object with a `.text` attribute was treated as fully read
+when only that attribute had been searched, so PII in another field reached
+ALLOW. It now returns `partial`. A string, or a `str` subclass, that declares
+a non-text modality (on itself or through `context["output_modality"]`) is no
+longer read as text: it returns `not_assessed`. `claims_supported` returns
+`not_applicable` only for a plain string that is empty or whitespace. Callers
+holding a response object should pass its text to the gate, not the object.
+
+**HTML checks: an allowlist replaces the search for exceptions.** The first
+implementation listed the constructs it could not read and treated every
+other page as understood. That is the wrong way round: `<image>`, `<amp-img>`,
+a `<style>` rule, a `class`, a `<font color>`, a `bgcolor` and a duplicated
+attribute each slipped through. Now each check returns `assessed` only when
+every tag, every attribute and every inline style property in the document is
+on a short list that check fully understands. Anything else gives `partial`:
+`<style>` and `<link>`, `class`, `id` (outside the label check, which
+understands it), `<font>`, `bgcolor`, scripts, custom elements, comments,
+declarations other than `<!DOCTYPE html>`, unknown tags, markup the parser
+could not parse, and duplicate attributes. For a duplicate attribute the
+first value is read, as browsers do. A violation found is still reported
+whatever the assessment.
+
+- A page fully on the list with nothing for the check to inspect is
+  `assessed`, with nothing found.
+- Text with no markup is `not_assessed`.
+- `not_applicable` is no longer used by any HTML check.
+- `contrast_arithmetic` additionally returns `not_assessed` when no element
+  has both colours statically known, and `partial` when some do not or when
+  text sits outside every element.
+
+The lists are deliberately short. Inline style understands `color` and
+`background-color` only, so most styled HTML written for real mail clients
+will return `partial` and be sent to a person. Widening a list is a separate
+decision, made one construct at a time with a test.
+
+**Scope of the promise.** "Unassessed is not passed" is a promise about the
+built-in checks. `assessment` defaults to `assessed`, so a custom check
+vouches for itself unless it sets the field: a custom deterministic check
+that returns a clean result without looking still supports ALLOW.
+`extract_text()` now warns when it falls back to `str()`, because that
+fallback is not a reading of the object.
+
+**Tests changed by the follow-up**, each because it asserted behaviour the
+follow-up removed:
+
+- `test_alt_skips_on_non_html_and_on_no_images`: a page with no images is now
+  assessed with nothing found, not a skip.
+- `test_only_excluded_types_means_skip_not_pass`: a form with only hidden and
+  submit inputs is now assessed with nothing found. Renamed to say so.
+- `test_alt_clean_doc_passes` and
+  `test_clean_html_is_allowed_through_the_same_gate`: their fixture used
+  `id`, which only the label check understands. Each keeps its original
+  assertion on a fixture that is fully on the lists.
+- `test_extract_text_handles_objects_and_fallback`: now also requires the
+  warning.
+- In `tests/test_assessment.py`, the tests of the removed `not_applicable`
+  uses and of `.text` objects being assessed were replaced, and the tests a
+  mutation run showed to be too weak were rewritten
+  (`tests/test_assessment_followup.py`).
+
+**Still open from that review** (next step): `governor audit verify` on a
+directory that holds a stale bundle beside per-version bundles verifies only
+the stale one; a per-version bundle whose manifest is missing is skipped
+silently; and the unassessed clause is not checked for records decided under
+a custom policy.
 
 ### Not in this amendment
 

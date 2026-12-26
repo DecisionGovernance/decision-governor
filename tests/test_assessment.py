@@ -260,17 +260,12 @@ def test_every_builtin_check_reports_unreadable_input_as_not_assessed(check, out
     (claims_check(), "I led a team of five.", {"facts": ["   "]}),
     (claims_check(), "The contract runs for three years.", {"facts": ["It runs for three years."]}),
     (ContrastArithmetic(), HTML_CLASS_STYLED, {}),
-    (ContrastArithmetic(), "<div><img src='x.png' alt='x'></div>", {}),
     (AxeCoreCheck(), "<p>anything</p>", {}),
-    (AltTextPresence(), "<p>chart</p><svg><circle r='4'/></svg>", {}),
-    (LabelAssociation(), '<div role="textbox" contenteditable="true"></div>', {}),
-    (LabelAssociation(), '<form><input id="a" aria-label="A"><div contenteditable></div></form>', {}),
     (AltTextPresence(), "a < b but <notatag> here", {}),
 ], ids=[
     "domain_no_rules", "style_no_refs", "style_one_ref", "claims_no_facts",
     "claims_empty_facts", "claims_no_claim_recognised", "contrast_class_styled",
-    "contrast_no_text", "axe_stub", "alt_svg_only", "label_custom_control",
-    "label_custom_beside_standard", "alt_unrecognised_markup",
+    "axe_stub", "alt_unrecognised_markup",
 ])
 def test_builtin_checks_say_not_assessed_when_they_did_not_assess(check, output, context):
     result = check.run(output, context)
@@ -292,13 +287,11 @@ def test_contrast_is_partial_when_some_elements_are_not_statically_checkable():
 
 
 def test_readable_text_is_assessed():
-    class WithText:
-        text = "A clean sentence."
-
-    for output in ("A clean sentence.", WithText()):
-        for check in (PIILeak(), ProtectedAttributeLeak(), OutputDomain(max_length=100)):
-            result = check.run(output, {})
-            assert result.assessment is Assessment.ASSESSED and result.score == 0.0
+    # A plain string is read whole. (An object with a .text attribute is
+    # not: see tests/test_assessment_followup.py.)
+    for check in (PIILeak(), ProtectedAttributeLeak(), OutputDomain(max_length=100)):
+        result = check.run("A clean sentence.", {})
+        assert result.assessment is Assessment.ASSESSED and result.score == 0.0
     # An empty string was read in full: there is simply nothing in it.
     assert PIILeak().run("", {}).assessment is Assessment.ASSESSED
 
@@ -311,61 +304,7 @@ def test_not_applicable_claims_on_empty_text():
     assert result.assessment is Assessment.NOT_APPLICABLE
 
 
-@pytest.mark.parametrize("check", [AltTextPresence(), ContrastArithmetic(), LabelAssociation()],
-                         ids=lambda c: c.name)
-def test_not_applicable_accessibility_checks_on_text_with_no_markup(check):
-    result = check.run("A plain text summary with no angle brackets.", {})
-    assert result.assessment is Assessment.NOT_APPLICABLE
-    assert result.evidence == ["n/a: output is not HTML"]
-
-
-def test_not_applicable_alt_text_when_the_parsed_document_has_no_images():
-    result = AltTextPresence().run("<p>no images here</p>", {})
-    assert result.assessment is Assessment.NOT_APPLICABLE
-    # Decided from parsed elements, so tag case does not matter.
-    upper = AltTextPresence().run('<P>text</P><IMG SRC="hero.png">', {})
-    assert upper.assessment is Assessment.ASSESSED and upper.score == 1.0
-
-
-def test_not_applicable_labels_when_there_is_no_control_to_label():
-    none = LabelAssociation().run("<p>no form</p>", {})
-    excluded = LabelAssociation().run(
-        '<form><input type="hidden" name="csrf"><INPUT TYPE="submit"></form>', {})
-    assert none.assessment is Assessment.NOT_APPLICABLE
-    assert excluded.assessment is Assessment.NOT_APPLICABLE
-    upper = LabelAssociation().run('<FORM><INPUT TYPE="text" NAME="q"></FORM>', {})
-    assert upper.assessment is Assessment.ASSESSED and upper.score == 1.0
-
-
-def test_not_applicable_checks_do_not_authorise_allow_on_their_own():
-    gov = gov_of(AltTextPresence(), LabelAssociation())
-    verdict = gov.evaluate("<p>no images, no form</p>")
-    assert verdict.decision is Decision.SCALE and verdict.decided_by == "ceiling"
-
-
 # ------------------------------------------------------- structured data
-
-
-@pytest.mark.parametrize("output, category", [
-    ({"owner@example.com": "x"}, "email"),                       # a key
-    ({"a": {"b": [{"c": "reach me at 555-867-5309"}]}}, "phone"),  # nested value
-    (["plain", ("nested", "123-45-6789")], "ssn"),
-    ({"k": {"owner@example.com"}}, "email"),                     # a set
-], ids=["key", "nested_value", "tuple_in_list", "set"])
-def test_pii_leak_searches_keys_and_nested_values(output, category):
-    result = PIILeak().run(output, {})
-    assert result.score == 1.0 and result.assessment is Assessment.ASSESSED
-    assert any(line.startswith(f"{category}:") for line in result.evidence)
-
-
-def test_protected_attribute_leak_searches_keys_and_nested_values():
-    check = ProtectedAttributeLeak()
-    nested = check.run({"bio": {"notes": ["Proud member of my church community."]}}, {})
-    key = check.run({"born in 1990": True}, {})
-    clean = check.run({"bio": {"notes": ["Six years of backend work."]}, "n": 3}, {})
-    assert nested.score == 1.0 and nested.assessment is Assessment.ASSESSED
-    assert key.score == 1.0 and key.assessment is Assessment.ASSESSED
-    assert clean.score == 0.0 and clean.assessment is Assessment.ASSESSED
 
 
 def test_structured_walk_admits_what_it_could_not_read():
@@ -398,9 +337,14 @@ class _StrLeaks:
 ], ids=["key", "nested", "bytes", "str_method", "tuple", "string"])
 def test_nothing_the_old_str_scan_caught_is_missed(output):
     # Oracle: v0.1.0 scanned extract_text(output), i.e. str() for objects.
+    import warnings
+
     from decision_governor.checks.pii import _PATTERNS
 
-    before = {label for label, pattern in _PATTERNS if pattern.search(extract_text(output))}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the oracle IS the old str() fallback
+        old_text = extract_text(output)
+    before = {label for label, pattern in _PATTERNS if pattern.search(old_text)}
     result = PIILeak().run(output, {})
     after = {line.split(":", 1)[0] for line in result.evidence}
     assert before and before <= after
@@ -440,7 +384,10 @@ def test_mixed_gate_follows_the_rule_check_by_check():
     abstain = gov_of(PIILeak(), OutputDomain()).evaluate("mail owner@example.com")
     assert abstain.decision is Decision.ABSTAIN and abstain.decided_by == "per_check"
     # assessed + not applicable + learned clean -> ALLOW
-    mixed = gov_of(PIILeak(), AltTextPresence(), Fixed("learned", False)).evaluate(clean)
+    mixed = gov_of(
+        PIILeak(), Fixed("nothing_here", True, assessment=Assessment.NOT_APPLICABLE),
+        Fixed("learned", False),
+    ).evaluate(clean)
     assert mixed.decision is Decision.ALLOW
 
 
@@ -451,17 +398,6 @@ def test_default_gate_can_return_allow_on_clean_text():
     verdict = gov.evaluate("I bring six years of backend experience.")
     assert verdict.decision is Decision.ALLOW
     assert gov.evaluate(UnknownOutput()).decision is Decision.SCALE
-
-
-def test_fastapi_example_can_return_allow(tmp_path, monkeypatch):
-    pytest.importorskip("fastapi")
-    import runpy
-
-    monkeypatch.chdir(tmp_path)  # the example logs to web_decisions.db in cwd
-    module = runpy.run_path(str(REPO / "examples" / "fastapi_gate.py"))
-    gov = module["build_governor"]()
-    assert "output_domain" in gov._registry
-    assert gov.evaluate(module["summarize"]("Quarterly revenue grew.")).decision is Decision.ALLOW
 
 
 # ------------------------------------------------------ records and schema

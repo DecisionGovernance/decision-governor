@@ -174,13 +174,16 @@ class Governor:
                             f"gate tail cost {tail:.1f} vs abstention {abstention:.1f} "
                             f"({checks_count} checks, {assumption})"
                         )
-        # decided_by tri-state (Sunday Review 1 clarification): which
-        # mechanism was DECISIVE, most structural first when several bind
-        # at the final severity — ceiling > aggregate > per_check, where
-        # "ceiling" means the engine's no-deterministic-evidence SCALE cap
-        # exclusively (the policy's CVaR bar remains the per-check
+        # decided_by (Sunday Review 1 clarification, extended by Registry
+        # Amendment 3 to four values): which mechanism was DECISIVE, most
+        # structural first when several bind at the final severity —
+        # ceiling > aggregate > per_check, where "ceiling" means the
+        # engine's SCALE cap when no deterministic check ASSESSED the
+        # output, exclusively (the policy's CVaR bar remains the per-check
         # allow_barred_by_ceiling fact in the risk block). ALLOW verdicts
         # are always per_check: nothing constrained, so nothing "bound".
+        # The fourth value, "not_assessed", is set further down and only
+        # when that clause is what turned an ALLOW into a SCALE.
         has_deterministic = _has_assessed_deterministic(records)
         if _SEVERITY[decision] == 0:
             decided_by = "per_check"

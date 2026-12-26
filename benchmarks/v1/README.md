@@ -28,6 +28,7 @@ street addresses.
 - `baseline-v0.1.md`: the recorded results for library version 0.1.0.
   Never edited after recording.
 - `addendum-<date>-set-b.md`: a later Set B run, recorded separately.
+- `report-<date>-<what>.md`: a later full run, titled for what it follows.
 
 ## Labelling rule
 
@@ -88,3 +89,8 @@ baseline", gives no overall Set A rate, and lists what was not run.
   first-person claim with no fact source, beside a clean `pii_leak`).
   Set A and the held-out file are unchanged. Results are in the dated
   Set B addendum; the baseline is not edited.
+- 1.4.0 (2026-12-26): Set B cases b-12 to b-15 added from the review of
+  Amendment 3 (a `.text` object with unread fields, and three HTML
+  constructs the accessibility checks misread). They are reported as their
+  own group. The cost map gained entries for the four checks they use; no
+  cost or alpha changed.

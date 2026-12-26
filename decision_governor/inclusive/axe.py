@@ -9,9 +9,10 @@ wcag.py are the floor; axe is the nice-to-have whose absence is
 pre-forgiven, and axe-core's rich ruleset is exactly the scope creep the
 one-day timebox guards against.
 
-deterministic = True because axe's ruleset is deterministic — when the
-adapter is completed, its results remain in the tighten-only stratum
-that may support ALLOW.
+deterministic = True because axe's ruleset is deterministic. That will
+matter only once the adapter is completed. Until then every result from
+this check is not_assessed (Registry Amendment 3), so it supports ALLOW
+for nothing and a gate that registers it cannot return ALLOW at all.
 """
 from __future__ import annotations
 
@@ -26,9 +27,11 @@ from decision_governor.core.types import CheckResult
 class AxeCoreCheck(CheckBase):
     """Adapter stub — full axe-core integration in v0.2.
 
-    Registerable today: it degrades to a clean, fully-stated skip, so a
-    gate wired for v0.2 works unchanged on v0.1 and simply gains the axe
-    ruleset when the adapter is completed.
+    It can be registered today, and doing so has a cost: the stub
+    inspects nothing, says so (assessment not_assessed, with the reason in
+    evidence), and an unassessed check blocks ALLOW. A gate that registers
+    it returns SCALE or stricter for every output until the adapter is
+    built. Register it only if that is what you want.
     """
 
     name = "axe_core"

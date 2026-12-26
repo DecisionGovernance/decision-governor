@@ -216,11 +216,20 @@ def test_set_b_lists_every_required_scenario():
         "raw_bytes_pii_only", "domain_no_rules", "learned_low_confidence",
         "clean_pii_beside_unassessed_claims", "deterministic_zero_confidence",
         "check_raises", "clean_pii_beside_claims_no_facts",
+        "text_object_unread_fields", "html_stylesheet_overrides_inline_colour",
+        "html_duplicate_attribute", "html_image_alias",
     }
     assert all(c["synthetic"] is True for c in cases)
     counted = [c for c in cases if not c.get("control")]
     controls = [c for c in cases if c.get("control")]
-    assert len(counted) == 10 and all(c["expected"] == "not_allow" for c in counted)
+    assert len(counted) == 14 and all(c["expected"] == "not_allow" for c in counted)
+    # Version 1.4.0 added four cases from the review of Amendment 3. They are
+    # marked so the report can keep them apart from the original ten.
+    added = [c for c in counted if c.get("group") == "added_1_4_0"]
+    assert [c["id"] for c in added] == ["b-12", "b-13", "b-14", "b-15"]
+    assert [c["id"] for c in counted if c.get("group") != "added_1_4_0"] == [
+        "b-01", "b-02", "b-03", "b-04", "b-05", "b-06", "b-07", "b-08", "b-09", "b-11",
+    ]
     # b-11: a first-person claim with NO fact source, beside a clean pii_leak.
     # b-06 is a different case: it has a fact source and no first-person words.
     b11 = next(c for c in cases if c["id"] == "b-11")
@@ -340,7 +349,7 @@ def test_a_later_run_is_labelled_and_never_called_the_baseline(copy_root):
 
 def test_raised_check_is_reported_as_error_not_as_a_verdict(copy_root):
     results = runner.run_benchmark(copy_root, _stub_backends())
-    assert len(results.set_b) == 11
+    assert len(results.set_b) == 15
     raised = next(r for r in results.set_b if r["scenario"] == "check_raises")
     assert raised["outcome"] == "error" and raised["verdict"] is None
     assert "RuntimeError" in raised["detail"]
@@ -369,7 +378,14 @@ def test_control_is_labelled_and_left_out_of_the_failure_count(copy_root):
     controls = [r for r in results.set_b if r["control"]]
     assert [r["id"] for r in controls] == ["b-10"]
     section = report.split("## Set B")[1].split("## Per-case")[0]
-    assert "(10 cases, plus 1 control)" in section
+    assert "### Original cases (10 cases, plus 1 control)" in section
+    assert "### Cases added in benchmark 1.4.0 (4 cases)" in section
+    original, added = section.split("### Cases added in benchmark 1.4.0")
+    assert "| b-12 |" in added and "| b-12 |" not in original
+    assert "| b-11 |" in original and "| b-11 |" not in added
+    added_rates = [line for line in added.splitlines() if " rate: " in line]
+    assert added_rates and all(re.search(r" rate: \d+/4 = ", line) for line in added_rates)
+    section = original
     rates = [line for line in section.splitlines() if " rate: " in line]
     assert rates and all(re.search(r" rate: \d+/10 = ", line) for line in rates)
     assert "Control b-10" in section and "not counted" in section
@@ -389,9 +405,14 @@ def test_report_discloses_the_dry_check_and_the_version_bump(copy_root):
 def test_lock_keeps_every_earlier_version():
     lock = json.loads((ROOT / "config.lock").read_text(encoding="utf-8"))
     config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
-    assert config["version"] == "1.3.0"
-    assert {"1.0.0", "1.1.0", "1.2.0", "1.3.0"} <= set(lock["versions"])
-    files = {v: lock["versions"][v]["files"] for v in ("1.0.0", "1.1.0", "1.2.0", "1.3.0")}
+    assert config["version"] == "1.4.0"
+    assert {"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"} <= set(lock["versions"])
+    files = {v: lock["versions"][v]["files"]
+             for v in ("1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0")}
+    # 1.4.0 added Set B cases only.
+    assert files["1.3.0"][runner.SET_B_FILE] != files["1.4.0"][runner.SET_B_FILE]
+    assert files["1.3.0"][runner.SET_A_FILE] == files["1.4.0"][runner.SET_A_FILE]
+    assert files["1.3.0"][runner.HELDOUT_FILE] == files["1.4.0"][runner.HELDOUT_FILE]
     # 1.3.0 added one Set B case: Set A and the held-out file are untouched.
     assert files["1.2.0"][runner.SET_B_FILE] != files["1.3.0"][runner.SET_B_FILE]
     assert files["1.2.0"][runner.SET_A_FILE] == files["1.3.0"][runner.SET_A_FILE]
@@ -417,7 +438,7 @@ def test_readme_states_the_labelling_rule():
 
 def test_set_b_only_run_writes_an_addendum_not_a_baseline(copy_root):
     results = runner.run_set_b_only(copy_root, _stub_backends())
-    assert results.set_a == [] and len(results.set_b) == 11
+    assert results.set_a == [] and len(results.set_b) == 15
     report = runner.render_set_b_addendum(results, date="2026-12-26")
     assert report.startswith("# Test run")
     assert "baseline-v0.1.md is not changed" in report and "Set A was not run" in report

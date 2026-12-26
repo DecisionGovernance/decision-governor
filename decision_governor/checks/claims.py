@@ -30,7 +30,7 @@ import numpy as np
 from decision_governor.checks import _models
 from decision_governor.checks._base import CheckBase, clamp01, extract_text, modality_of
 from decision_governor.checks._models import DEFAULT_TEXT_EMBEDDER, Embedder
-from decision_governor.core.types import CheckResult
+from decision_governor.core.types import Assessment, CheckResult
 
 # nli(premise, hypothesis) -> (label, probability); label in
 # {"entailed", "neutral", "contradicted"}.
@@ -152,8 +152,16 @@ class ClaimsSupported(CheckBase):
             )
         text = extract_text(output)
         if not text.strip():
-            # Provable: empty text contains no claim to verify.
-            return self.not_applicable("output text is empty")
+            if isinstance(output, str):
+                # Provable, and the only not_applicable among the built-in
+                # checks: an empty plain string holds no claim to verify.
+                return self.not_applicable("output text is empty")
+            # An object with an empty .text may hold anything in its other
+            # fields: nothing here was assessed.
+            return self.skip(
+                f"the .text of this {type(output).__name__} is empty and its other "
+                "fields were not read"
+            )
         raw_facts = context.get("facts")
         if not raw_facts:
             return self.skip("no facts provided in context['facts']")
@@ -186,8 +194,15 @@ class ClaimsSupported(CheckBase):
                 deciding_prob = prob
             worst_score = max(worst_score, weighted)
 
+        whole = isinstance(output, str)
+        if not whole:
+            evidence.append(
+                f"n/a: only the .text attribute of this {type(output).__name__} was "
+                "tested; its other fields were not read"
+            )
         return CheckResult(
             score=clamp01(worst_score),
             confidence=deciding_prob,
             evidence=evidence,
+            assessment=Assessment.ASSESSED if whole else Assessment.PARTIAL,
         )

@@ -118,6 +118,8 @@ class OutputDomain(CheckBase):
 
         if configured == 0:
             return self.skip("no domain rules configured")
+        if text is not None and not reading.complete:
+            gaps.append(reading.reason)
         if total == 0:
             return self.skip(
                 "no configured rule could be evaluated on this output: "

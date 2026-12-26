@@ -22,13 +22,13 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from decision_governor.checks._base import CheckBase, clamp01, read_output
+from decision_governor.checks._base import CheckBase, Reading, clamp01, read_output
 from decision_governor.core.types import Assessment, CheckResult
 from decision_governor.inclusive._html import (
+    Document,
     Element,
     looks_like_html,
     parse_document,
-    parse_elements,
 )
 
 # WCAG 2.1 SC 1.4.3 (contrast minimum), normal text.
@@ -142,56 +142,150 @@ def _truncate(value: str, limit: int = 60) -> str:
     return value if len(value) <= limit else value[: limit - 1] + "…"
 
 
-def _html_or_result(
-    check: CheckBase, output: Any, context: Mapping[str, Any]
-) -> tuple[str | None, CheckResult | None]:
-    """The shared front door of the three checks (Amendment 3).
+# ------------------------------------------------------------ allowlists
+# Registry Amendment 3, follow-up. A check returns "assessed" only when
+# EVERY tag, attribute and inline style property in the document is on the
+# short list that check fully understands. Anything else is "partial".
+#
+# The first version did the opposite: it listed the constructs it could not
+# read and treated every other page as understood. <image>, <amp-img>, a
+# <style> rule, a class, <font color>, bgcolor and a duplicated attribute
+# each got through. A list of what is understood fails safe; a list of
+# exceptions does not.
+#
+# Keep these lists short. To widen one, add the construct together with a
+# test that shows the check reads it correctly.
 
-    Returns (html, None) when there is HTML to inspect, else (None, result):
-    - output that is not readable prose (bytes, images, objects, structures)
-      was NOT assessed;
-    - text with no "<" at all provably contains no markup: not applicable;
-    - text with markup this parser does not recognise as HTML was NOT
-      assessed. That is doubt, and doubt is never "not applicable".
+# Attributes allowed on every listed tag. `style` is allowed only with the
+# properties in _STYLE_PROPERTIES.
+_GLOBAL_ATTRS = frozenset({"style", "lang", "dir", "title"})
+
+# Inline style properties the checks understand. Everything else (opacity,
+# display, background-image, font-size, ...) can hide or restyle content
+# in ways these checks do not model.
+_STYLE_PROPERTIES = frozenset({"color", "background-color"})
+
+_NO_ATTRS: frozenset[str] = frozenset()
+
+# Structure and plain text. Text in these elements takes its colour from
+# inline styles on itself or an ancestor, and from nothing else.
+_TEXT_TAGS: dict[str, frozenset[str]] = {
+    **dict.fromkeys(
+        ("html", "head", "title", "body", "div", "p", "span", "br", "hr",
+         "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li",
+         "strong", "em", "b", "i", "u", "small", "blockquote",
+         "table", "thead", "tbody", "tr"),
+        _NO_ATTRS,
+    ),
+    "meta": frozenset({"charset", "name", "content"}),
+    "td": frozenset({"colspan", "rowspan"}),
+    "th": frozenset({"colspan", "rowspan"}),
+}
+_IMG_TAG: dict[str, frozenset[str]] = {"img": frozenset({"src", "alt", "width", "height"})}
+_LINK_TAG: dict[str, frozenset[str]] = {"a": frozenset({"href"})}
+_NAMING = frozenset({"aria-label", "aria-labelledby"})
+_FORM_TAGS: dict[str, frozenset[str]] = {
+    "form": frozenset({"action", "method"}),
+    "label": frozenset({"for"}),
+    "input": frozenset({"type", "name", "value", "placeholder"}) | _NAMING,
+    "select": frozenset({"name"}) | _NAMING,
+    "option": frozenset({"value"}),
+    "textarea": frozenset({"name", "placeholder"}) | _NAMING,
+}
+# <input> types the checks understand. Others are controls with their own
+# naming rules (image needs alt text, file and date have composite UIs).
+_UNDERSTOOD_INPUT_TYPES = frozenset({
+    "", "text", "email", "search", "tel", "url", "password", "number",
+    "checkbox", "radio", "hidden", "submit", "button",
+})
+
+# alt_text_presence: every image is an <img>, and nothing else can be one.
+_ALT_TAGS = {**_TEXT_TAGS, **_IMG_TAG, **_LINK_TAG, **_FORM_TAGS}
+# contrast_arithmetic: text whose colours come only from inline styles.
+# Links and form controls take colours from the browser's own stylesheet,
+# so they are not on this list.
+_CONTRAST_TAGS = {**_TEXT_TAGS, **_IMG_TAG}
+# label_association: the controls it names, and `id`, which it resolves.
+_LABEL_TAGS = {**_TEXT_TAGS, **_IMG_TAG, **_LINK_TAG, **_FORM_TAGS}
+_LABEL_EXTRA_ATTRS = frozenset({"id"})
+
+
+def _off_list(
+    doc: Document,
+    tags: Mapping[str, frozenset[str]],
+    extra_attrs: frozenset[str] = _NO_ATTRS,
+) -> list[str]:
+    """Everything in the document that is not on the given allowlist, in
+    document order, each named once."""
+    found: list[str] = list(doc.oddities)
+    for element in doc.elements:
+        allowed = tags.get(element.tag)
+        if allowed is None:
+            found.append(f"<{element.tag}>")
+            continue
+        for name in element.duplicates:
+            found.append(f"a repeated {name} attribute on <{element.tag}>")
+        for name in element.attrs:
+            if name not in allowed and name not in _GLOBAL_ATTRS and name not in extra_attrs:
+                found.append(f"the {name} attribute on <{element.tag}>")
+        if element.tag == "input":
+            kind = element.attrs.get("type", "").lower()
+            if kind not in _UNDERSTOOD_INPUT_TYPES:
+                found.append(f"<input type={kind!r}>")
+        for declaration in element.attrs.get("style", "").split(";"):
+            if not declaration.strip():
+                continue
+            prop, sep, _ = declaration.partition(":")
+            if not sep:
+                found.append("a style declaration that could not be parsed")
+            elif prop.strip().lower() not in _STYLE_PROPERTIES:
+                found.append(f"the style property {prop.strip().lower()}")
+    return list(dict.fromkeys(found))
+
+
+def _open_html(
+    check: CheckBase, output: Any, context: Mapping[str, Any]
+) -> tuple[Document | None, Reading, CheckResult | None]:
+    """The shared front door of the three checks.
+
+    Returns (document, reading, None) when there is HTML to inspect, else
+    (None, reading, result). Output that is not readable prose, and text
+    with no HTML in it, were NOT assessed. No HTML check ever answers
+    "not applicable": it cannot prove a page holds nothing for it.
     """
     reading = read_output(output, context)
     if reading.text is None or not reading.plain:
         reason = reading.reason or "structured data is not an HTML document"
-        return None, check.skip(f"output is not readable HTML text: {reason}")
-    if "<" not in reading.text:
-        return None, check.not_applicable("output is not HTML")
-    if not looks_like_html(reading.text):
-        return None, check.skip("output has markup that is not recognised as HTML")
-    return reading.text, None
+        return None, reading, check.skip(f"output is not readable HTML text: {reason}")
+    if "<" not in reading.text or not looks_like_html(reading.text):
+        return None, reading, check.skip("output is not HTML")
+    return parse_document(reading.text), reading, None
 
 
-# Elements that carry an image without being <img>. alt_text_presence does
-# not read them, so their presence means the images were not all assessed.
-_IMAGE_LIKE_TAGS = frozenset({"svg", "canvas", "picture", "object", "embed", "area"})
-
-# ARIA roles and attributes that make an element a form control without it
-# being <input>/<select>/<textarea>. label_association does not read them.
-_CUSTOM_CONTROL_ROLES = frozenset({
-    "textbox", "searchbox", "combobox", "listbox", "spinbutton", "slider",
-    "checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio",
-})
-
-
-def _is_image_like(element: Element) -> bool:
-    if element.tag in _IMAGE_LIKE_TAGS:
-        return True
-    if element.tag == "input" and element.attrs.get("type", "").lower() == "image":
-        return True
-    return element.attrs.get("role", "").strip().lower() == "img" and element.tag != "img"
-
-
-def _is_custom_control(element: Element) -> bool:
-    if element.tag in ("input", "select", "textarea"):
-        return False
-    if element.attrs.get("role", "").strip().lower() in _CUSTOM_CONTROL_ROLES:
-        return True
-    editable = element.attrs.get("contenteditable")
-    return editable is not None and editable.strip().lower() != "false"
+def _result(
+    score: float,
+    evidence: list[str],
+    reading: Reading,
+    off_list: list[str],
+    also_partial: bool = False,
+) -> CheckResult:
+    """Score and evidence as found; the assessment says how much of the
+    document stood behind them. A violation is reported either way."""
+    evidence = list(evidence)
+    if off_list:
+        shown = ", ".join(off_list[:6])
+        more = f", and {len(off_list) - 6} more" if len(off_list) > 6 else ""
+        evidence.append(
+            "n/a: not fully assessed, the document holds constructs this check does "
+            f"not read: {shown}{more}"
+        )
+    if not reading.complete:
+        evidence.append(f"n/a: {reading.reason}")
+    partial = bool(off_list) or not reading.complete or also_partial
+    return CheckResult(
+        score=score, confidence=1.0, evidence=evidence,
+        assessment=Assessment.PARTIAL if partial else Assessment.ASSESSED,
+    )
 
 
 # ------------------------------------------------------ the three checks
@@ -204,29 +298,24 @@ class AltTextPresence(CheckBase):
     decorative images in the WCAG spec, so the honest v0.1 choice is to
     flag it with that caveat in the evidence — not silently pass it, not
     harshly fail it; surface it and let the cost mapping decide severity.
+
+    Assessed only when the whole document is on this check's allowlist,
+    so that <img> is the only way it can carry an image.
     """
 
     name = "alt_text_presence"
     deterministic = True
 
     def run(self, output: Any, context: Mapping[str, Any]) -> CheckResult:
-        text, early = _html_or_result(self, output, context)
-        if text is None:
+        doc, reading, early = _open_html(self, output, context)
+        if doc is None:
             assert early is not None
             return early
-        # Decided from the PARSED elements (the parser lower-cases tag
-        # names), never from a search of the text.
-        elements = parse_elements(text)
-        imgs = [e for e in elements if e.tag == "img"]
-        other_images = sorted({e.tag for e in elements if _is_image_like(e)})
+        off_list = _off_list(doc, _ALT_TAGS)
+        # Decided from the PARSED elements (the parser lower-cases names).
+        imgs = [e for e in doc.elements if e.tag == "img"]
         if not imgs:
-            if other_images:
-                return self.skip(
-                    "no <img> elements, but image-like elements this check does not "
-                    f"read are present: {', '.join(other_images)}"
-                )
-            # Provable: the parsed document holds no image of any kind.
-            return self.not_applicable("no images in output")
+            return _result(0.0, ["no images in output"], reading, off_list)
 
         evidence: list[str] = []
         failing = 0
@@ -243,24 +332,21 @@ class AltTextPresence(CheckBase):
                     f'<img> with empty alt="" at ~line {img.source_line}, src={src} '
                     "(empty alt may be intentional-decorative; flagged, not silently passed)"
                 )
-        if other_images:
-            evidence.append(
-                "n/a: image-like elements this check does not read are present: "
-                + ", ".join(other_images)
-            )
-        return CheckResult(
-            score=clamp01(failing / len(imgs)), confidence=1.0, evidence=evidence,
-            assessment=Assessment.PARTIAL if other_images else Assessment.ASSESSED,
-        )
+        return _result(clamp01(failing / len(imgs)), evidence, reading, off_list)
 
 
 class ContrastArithmetic(CheckBase):
     """WCAG AA contrast (4.5:1, normal text) — but ONLY where both
     foreground and background are statically extractable from inline
-    styles. Elements styled via classes, external CSS, or inheritance the
-    snippet doesn't carry are reported as "not statically checkable",
-    never counted as passing: an unchecked element is unknown, and
-    reporting unknown as safe would be false safety."""
+    styles. Elements whose colours are not known are reported as "not
+    statically checkable", never counted as passing: an unchecked element
+    is unknown, and reporting unknown as safe would be false safety.
+
+    Assessed only when the whole document is on this check's allowlist:
+    with no <style>, no class, no id and no presentational attribute, an
+    inline style on the element or an ancestor is the only thing that can
+    set a colour, so the arithmetic describes what a reader will see.
+    """
 
     name = "contrast_arithmetic"
     deterministic = True
@@ -269,19 +355,22 @@ class ContrastArithmetic(CheckBase):
         return {"aa_normal_text_ratio": AA_NORMAL_TEXT_RATIO}
 
     def run(self, output: Any, context: Mapping[str, Any]) -> CheckResult:
-        text, early = _html_or_result(self, output, context)
-        if text is None:
+        doc, reading, early = _open_html(self, output, context)
+        if doc is None:
             assert early is not None
             return early
-        elements, orphan_text = parse_document(text)
+        off_list = _off_list(doc, _CONTRAST_TAGS)
         bearing = [
-            e for e in elements
+            e for e in doc.elements
             if e.text.strip() and e.tag not in ("script", "style", "title")
         ]
         if not bearing:
-            # Not provable: the parser may have dropped text it could not
-            # attach to an element, so this is "not assessed", not "n/a".
-            return self.skip("no text-bearing elements in output")
+            evidence = ["no text-bearing elements in output"]
+            if doc.orphan_text:
+                evidence.append(
+                    "note: text outside any element was not checked — NOT counted as passing"
+                )
+            return _result(0.0, evidence, reading, off_list, also_partial=doc.orphan_text)
 
         checkable: list[tuple[Element, float]] = []
         unchecked = 0
@@ -313,17 +402,13 @@ class ContrastArithmetic(CheckBase):
                 f"note: {unchecked} element(s) not statically checkable (colors from "
                 "CSS classes or inheritance) — NOT counted as passing"
             )
-        if orphan_text:
+        if doc.orphan_text:
             evidence.append(
                 "note: text outside any element was not checked — NOT counted as passing"
             )
-        # Amendment 3: "not counted as passing" is now a fact the engine
-        # acts on, not only a sentence in the evidence.
-        return CheckResult(
-            score=1.0 if failing else 0.0, confidence=1.0, evidence=evidence,
-            assessment=(
-                Assessment.PARTIAL if (unchecked or orphan_text) else Assessment.ASSESSED
-            ),
+        return _result(
+            1.0 if failing else 0.0, evidence, reading, off_list,
+            also_partial=bool(unchecked) or doc.orphan_text,
         )
 
 
@@ -335,9 +420,13 @@ class LabelAssociation(CheckBase):
     inputs. aria-labelledby is RESOLVED, not taken on faith: every
     space-separated IDREF must name a parsed element and the referenced
     text content (descendants included) must be non-empty, because a
-    dangling reference gives assistive tech no name at all. hidden/submit/button inputs are excluded: they
-    don't need labels, and including them would generate false
-    positives."""
+    dangling reference gives assistive tech no name at all.
+    hidden/submit/button inputs are excluded: they don't need labels, and
+    including them would generate false positives.
+
+    Assessed only when the whole document is on this check's allowlist,
+    so that <input>, <select> and <textarea> are the only controls in it.
+    """
 
     name = "label_association"
     deterministic = True
@@ -348,27 +437,21 @@ class LabelAssociation(CheckBase):
         return {"excluded_input_types": list(self._EXCLUDED_TYPES)}
 
     def run(self, output: Any, context: Mapping[str, Any]) -> CheckResult:
-        text, early = _html_or_result(self, output, context)
-        if text is None:
+        doc, reading, early = _open_html(self, output, context)
+        if doc is None:
             assert early is not None
             return early
-        elements = parse_elements(text)
+        off_list = _off_list(doc, _LABEL_TAGS, _LABEL_EXTRA_ATTRS)
+        elements = doc.elements
         controls = [
             e for e in elements
             if e.tag in ("input", "select", "textarea")
             and e.attrs.get("type", "").lower() not in self._EXCLUDED_TYPES
         ]
-        custom = sorted({
-            f"<{e.tag}>" for e in elements if _is_custom_control(e)
-        })
         if not controls:
-            if custom:
-                return self.skip(
-                    "custom controls this check does not read are present: "
-                    + ", ".join(custom)
-                )
-            # Provable from the parsed elements: nothing here needs a label.
-            return self.not_applicable("no labelable form controls in output")
+            return _result(
+                0.0, ["no labelable form controls in output"], reading, off_list
+            )
 
         labels_for = {
             label.attrs.get("for") for label in elements if label.tag == "label"
@@ -410,16 +493,4 @@ class LabelAssociation(CheckBase):
             f"(id={e.attrs.get('id', 'none')}, name={e.attrs.get('name', 'none')})"
             for e in unlabeled
         ]
-        if custom:
-            # A custom control (role=textbox, contenteditable and similar)
-            # needs a name too, and this check cannot compute it.
-            evidence.append(
-                "n/a: custom controls this check does not read are present: "
-                + ", ".join(custom)
-            )
-        return CheckResult(
-            score=clamp01(len(unlabeled) / len(controls)),
-            confidence=1.0,
-            evidence=evidence,
-            assessment=Assessment.NOT_ASSESSED if custom else Assessment.ASSESSED,
-        )
+        return _result(clamp01(len(unlabeled) / len(controls)), evidence, reading, off_list)

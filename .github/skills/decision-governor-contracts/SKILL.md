@@ -60,7 +60,10 @@ fourth field, last and defaulted: `assessment`, one of `assessed` (default),
 `partial`, `not_assessed`, `not_applicable`. Any other value is rejected.
 `not_applicable` is only for what a check can prove, with a test for each
 use. If in doubt, a check returns `not_assessed`. `str(output)` is never
-proof that an object was read.
+proof that an object was read, and neither is reading its `.text`: only a
+plain string, or structured data walked completely, is assessed. The HTML
+checks assess by allowlist, never by listing exceptions. The promise covers
+built-in checks; a custom check vouches for itself unless it sets the field.
 
 ### Decision record schema v1.1 (Layer 1; v1.0 as extended by Amendment 2, v1.1 by Amendment 3)
 

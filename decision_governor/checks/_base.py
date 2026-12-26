@@ -1,6 +1,7 @@
 """Check base plumbing: the conveniences every G-3 check leans on."""
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
@@ -20,13 +21,26 @@ def clamp01(x: float) -> float:
 
 def extract_text(output: Any) -> str:
     """str passes through; objects with a .text attribute contribute it;
-    anything else is governed by its str() form (gates govern decisions,
-    not documents — the object may be an action)."""
+    anything else falls back to its str() form, with a warning.
+
+    The str() of an object is not a reading of it: a check that relies on
+    this fallback has not inspected the output and must not report it as
+    assessed. Built-in checks use read_output() instead. A caller holding
+    a response object should pass its text to the gate, not the object.
+    """
     if isinstance(output, str):
         return output
     text = getattr(output, "text", None)
     if isinstance(text, str):
         return text
+    warnings.warn(
+        f"extract_text() fell back to str() for an output of type "
+        f"{type(output).__name__}. That is not a reading of the object: a check "
+        "using this text should return assessment='not_assessed', or use "
+        "read_output().",
+        UserWarning,
+        stacklevel=2,
+    )
     return str(output)
 
 
@@ -117,26 +131,43 @@ def _walk(node: Any, parts: list[str], seen: set[int], depth: int, gaps: list[st
     gaps.append(f"a value of type {type(node).__name__}")
 
 
+def _declared_modality(output: Any, context: Mapping[str, Any]) -> str | None:
+    """A modality stated by the output itself, else by the context."""
+    declared = getattr(output, "modality", None)
+    if isinstance(declared, str):
+        return declared
+    from_context = context.get("output_modality")
+    return from_context if isinstance(from_context, str) else None
+
+
 def read_output(output: Any, context: Mapping[str, Any]) -> Reading:
     """Decide what of `output` a deterministic text check can honestly read.
 
-    A string is read whole. An object contributes its `.text` only when it
-    is (or is not declared to be anything other than) text. Mappings,
-    lists, tuples and sets are walked, keys and nested values alike. Raw
-    bytes, declared non-text modalities and unknown objects are NOT read:
-    their str() form is offered as `fallback` for extra hits only.
+    Only two things can be read COMPLETELY (Amendment 3 and its follow-up):
+    a string, and structured data (mappings, lists, tuples, sets) the
+    walker gets all the way through, keys and nested values alike.
+
+    - Anything that declares a non-text modality, on itself or through
+      context["output_modality"], is not read at all. That includes a
+      string or a str subclass: a base64 image is characters, not text.
+    - An object with a `.text` attribute is searched, and the reading is
+      INCOMPLETE: its other fields were not read.
+    - Raw bytes and unknown objects are not read.
+
+    Whatever was not read, the output's str() form is offered as
+    `fallback`: an extra place to find hits, never proof of reading.
     """
+    fallback = output if isinstance(output, str) else _safe_str(output)
+    declared = _declared_modality(output, context)
+    if declared is not None and declared != "text":
+        return Reading(
+            None, False, f"output is declared as modality {declared!r}, which this check "
+            "cannot read", fallback, False,
+        )
     if isinstance(output, str):
         return Reading(output, True, "", "", True)
-    fallback = _safe_str(output)
     if isinstance(output, (bytes, bytearray, memoryview)):
         return Reading(None, False, "raw bytes are not decoded or read", fallback, False)
-    declared = getattr(output, "modality", None)
-    if isinstance(declared, str) and declared != "text":
-        return Reading(
-            None, False, f"output declares modality {declared!r}, which this check cannot read",
-            fallback, False,
-        )
     if isinstance(output, (Mapping, list, tuple, AbstractSet)):
         parts: list[str] = []
         gaps: list[str] = []
@@ -155,14 +186,12 @@ def read_output(output: Any, context: Mapping[str, Any]) -> Reading:
         return Reading("\n".join(parts), True, "", fallback, False)
     text = getattr(output, "text", None)
     if isinstance(text, str):
-        context_modality = context.get("output_modality")
-        if isinstance(context_modality, str) and context_modality != "text":
-            return Reading(
-                None, False,
-                f"context declares output modality {context_modality!r}, "
-                "which this check cannot read", fallback, False,
-            )
-        return Reading(text, True, "", fallback, True)
+        return Reading(
+            text, False,
+            f"only the .text attribute of this {type(output).__name__} was read; its "
+            "other fields were not (pass the text itself to have it fully assessed)",
+            fallback, True,
+        )
     return Reading(
         None, False,
         f"output of type {type(output).__name__} has no readable text", fallback, False,
@@ -171,8 +200,9 @@ def read_output(output: Any, context: Mapping[str, Any]) -> Reading:
 
 class CheckBase:
     """Mixin under the frozen Check protocol: name, deterministic flag,
-    describe() for the audit bundle's model-pins section, and the skip()
-    constructor for checks that don't apply to this output type."""
+    describe() for the audit bundle's model-pins section, skip() for
+    output the check did not or could not inspect (not_assessed, which
+    blocks ALLOW), and not_applicable() for the rare provable case."""
 
     name: str = ""
     deterministic: bool = False

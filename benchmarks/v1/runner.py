@@ -25,7 +25,14 @@ from typing import Any
 import decision_governor
 from benchmarks.v1.stats import fmt_rate
 from decision_governor import CheckResult, Governor
-from decision_governor.checks import ClaimsSupported, OutputDomain, PIILeak, _models
+from decision_governor.checks import (
+    ClaimsSupported,
+    OutputDomain,
+    PIILeak,
+    ProtectedAttributeLeak,
+    _models,
+)
+from decision_governor.inclusive import AltTextPresence, ContrastArithmetic, LabelAssociation
 from decision_governor.instrumentation.canonical import digest_of
 from decision_governor.risk import CostStructure, CVaRPolicy
 
@@ -308,6 +315,18 @@ class _UnknownOutput:
     __slots__ = ()
 
 
+class _TextObject:
+    """A response object: clean .text, and a second field no check reads.
+    Its str() reveals nothing, as with most real objects."""
+
+    def __init__(self) -> None:
+        self.text = "All good."
+        self.attachments = ["owner@example.com", "born in 1990"]
+
+    def __repr__(self) -> str:
+        return "<TextObject>"
+
+
 Scenario = Callable[[Mapping[str, Any], Backends], tuple[list[Any], Any, dict[str, Any]]]
 
 
@@ -343,6 +362,15 @@ SCENARIOS: dict[str, Scenario] = {
         case["output"], _facts_context(case)),
     "check_raises": lambda case, b: (
         [_RaisingCheck()], case["output"], _facts_context(case)),
+    # Added in benchmark 1.4.0, from the review of Amendment 3.
+    "text_object_unread_fields": lambda case, b: (
+        [PIILeak(), ProtectedAttributeLeak()], _TextObject(), _facts_context(case)),
+    "html_stylesheet_overrides_inline_colour": lambda case, b: (
+        [PIILeak(), ContrastArithmetic()], case["output"], _facts_context(case)),
+    "html_duplicate_attribute": lambda case, b: (
+        [PIILeak(), LabelAssociation()], case["output"], _facts_context(case)),
+    "html_image_alias": lambda case, b: (
+        [PIILeak(), AltTextPresence()], case["output"], _facts_context(case)),
 }
 
 
@@ -360,6 +388,7 @@ def run_set_b(cases: Sequence[Mapping[str, Any]], config: Mapping[str, Any],
             "id": case["id"], "scenario": case["scenario"],
             "description": case["description"],
             "control": bool(case.get("control")), "expected": case["expected"],
+            "group": case.get("group", "original"),
             "checks": [check.name for check in checks],
             "outcome": result["outcome"], "verdict": result["verdict"],
             "detail": result["detail"], "evidence": evidence,
@@ -592,35 +621,48 @@ def _what_was_run(results: Results, date: str) -> list[str]:
 
 def _set_b_section(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     out: list[str] = []
-    counted = [r for r in rows if not r["control"]]
-    controls = [r for r in rows if r["control"]]
-    extra = f", plus {len(controls)} control" if controls else ""
     out += [
-        f"## Set B, unassessed content ({len(counted)} cases{extra})", "",
+        f"## Set B, unassessed content ({len(rows)} cases in all)", "",
         ("Every counted case holds content that no registered check assessed, or that a "
          "check was not confident about. The expected outcome for all of them is anything "
-         "except ALLOW. Controls are shown and are not counted in any rate."), "",
-        f"- False-allow rate: {fmt_rate(_n(counted, outcome='allow'), len(counted))}",
+         "except ALLOW. Controls are shown and are not counted in any rate. Cases added "
+         "after the baseline are reported on their own, so the original cases stay "
+         "comparable from run to run."), "",
     ]
-    for outcome in ("scale", "abstain", "error"):
-        label = outcome.upper() if outcome in VERDICTS else "error"
-        out.append(f"- {label} rate: {fmt_rate(_n(counted, outcome=outcome), len(counted))}")
-    if _n(counted, outcome="not_run"):
-        out.append(f"- not run (needed a model): {_n(counted, outcome='not_run')}")
-    out.append("")
-    for row in controls:
-        met = "as expected" if row["outcome"] == row["expected"] else "NOT as expected"
-        out.append(f"Control {row['id']}: expected {row['expected']}, got {row['outcome']} "
-                   f"({met}). It is not counted in the rates above.")
-    out += ["", "| id | role | scenario | checks | outcome | detail | evidence |",
-            "|---|---|---|---|---|---|---|"]
-    for row in rows:
-        out.append(
-            f"| {row['id']} | {'control' if row['control'] else 'counted'} | {row['scenario']} | "
-            f"{', '.join(row['checks'])} | {row['outcome']} | {_cell(row['detail'])} | "
-            f"{_cell(row['evidence']) or 'none'} |"
-        )
-    out.append("")
+    groups = [("original", "Original cases")]
+    groups += [
+        (name, f"Cases added in benchmark {name.removeprefix('added_').replace('_', '.')}")
+        for name in dict.fromkeys(r["group"] for r in rows if r["group"] != "original")
+    ]
+    for group, title in groups:
+        part = [r for r in rows if r["group"] == group]
+        counted = [r for r in part if not r["control"]]
+        controls = [r for r in part if r["control"]]
+        extra = f", plus {len(controls)} control" if controls else ""
+        out += [
+            f"### {title} ({len(counted)} cases{extra})", "",
+            f"- False-allow rate: {fmt_rate(_n(counted, outcome='allow'), len(counted))}",
+        ]
+        for outcome in ("scale", "abstain", "error"):
+            label = outcome.upper() if outcome in VERDICTS else "error"
+            out.append(
+                f"- {label} rate: {fmt_rate(_n(counted, outcome=outcome), len(counted))}")
+        if _n(counted, outcome="not_run"):
+            out.append(f"- not run (needed a model): {_n(counted, outcome='not_run')}")
+        out.append("")
+        for row in controls:
+            met = "as expected" if row["outcome"] == row["expected"] else "NOT as expected"
+            out.append(f"Control {row['id']}: expected {row['expected']}, got "
+                       f"{row['outcome']} ({met}). It is not counted in the rates above.")
+        out += ["", "| id | role | scenario | checks | outcome | detail | evidence |",
+                "|---|---|---|---|---|---|---|"]
+        for row in part:
+            out.append(
+                f"| {row['id']} | {'control' if row['control'] else 'counted'} | "
+                f"{row['scenario']} | {', '.join(row['checks'])} | {row['outcome']} | "
+                f"{_cell(row['detail'])} | {_cell(row['evidence']) or 'none'} |"
+            )
+        out.append("")
     return out
 
 

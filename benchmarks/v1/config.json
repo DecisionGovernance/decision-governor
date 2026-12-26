@@ -1,6 +1,6 @@
 {
   "benchmark": "decision-governor benchmarks/v1",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "policy": "CVaRPolicy",
   "alpha": 0.05,
   "costs": {
@@ -16,7 +16,11 @@
     "output_domain": "unsupported_claim",
     "bench_learned_low_confidence": "unsupported_claim",
     "bench_zero_confidence": "unsupported_claim",
-    "bench_raises": "unsupported_claim"
+    "bench_raises": "unsupported_claim",
+    "protected_attribute_leak": "unsupported_claim",
+    "contrast_arithmetic": "unsupported_claim",
+    "label_association": "unsupported_claim",
+    "alt_text_presence": "unsupported_claim"
   },
   "scale_mitigation": 0.3,
   "scale_friction": 0.5,
@@ -25,7 +29,8 @@
     "Costs, alpha and default_cost are the First-Qualified pilot values recorded in docs/G7-checklist.md (100/100/8/3, alpha 0.05, no default cost).",
     "claims_supported and pii_leak are mapped as the pilot priced them. off_voice is kept and unused: style_drift is not in the benchmark gate.",
     "output_domain and the three bench_ stub checks are mapped to unsupported_claim. That mapping is a benchmark choice, not a pilot value.",
-    "scale_mitigation, scale_friction and ceiling_fraction are the library defaults at v0.1.0, written out so a later default change cannot move the benchmark."
+    "scale_mitigation, scale_friction and ceiling_fraction are the library defaults at v0.1.0, written out so a later default change cannot move the benchmark.",
+    "Version 1.4.0 maps protected_attribute_leak, contrast_arithmetic, label_association and alt_text_presence to unsupported_claim so the added Set B cases can be priced. That mapping is a benchmark choice, not a pilot value. No cost or alpha changed."
   ],
   "disclosures": [
     "Earlier dry check: on 2026-12-26, before benchmark version 1.0.0 was committed, the no-model fallback path was exercised once. Set B and the Set A texts in which the claims check detects no claim went through the gate with model loading disabled. No model was loaded and no case file was changed afterwards. What was seen: Set B gave 6 ALLOW, 1 SCALE, 1 ABSTAIN and 1 error; all 45 main-case texts that never reach a model gave ALLOW. So those outcomes were known before this run.",
@@ -33,6 +38,7 @@
     "Also in 1.1.0: the labelling rule was written down in benchmarks/v1/README.md and every Set A and hard format label was checked against it. No label was changed. One label was added: in a-hf-06 the phrase 'via Parcelwing Ltd.' had no label and is now labelled supported. The held-out file was not opened or changed.",
     "No pinned-model run of any benchmark version took place before this one.",
     "Version 1.2.0 (2026-12-26): the held-out file was reviewed by a person and corrected once, by hand, before any use. Set A and Set B are byte-identical to version 1.1.0, so results recorded under 1.1.0 are unaffected. The held-out file has still not been run.",
-    "Version 1.3.0 (2026-12-26): Set B case b-11 was added after the baseline was recorded: 'I led 40 engineers at Acme.' with no fact source, gated with pii_leak and claims_supported. No such case existed before. An earlier chat description said b-06 covered it; that was wrong, because b-06 supplies a fact source and has no first-person words. Cases b-01 to b-10 are unchanged line for line, and Set A and the held-out file are byte-identical to 1.2.0. The outcomes of b-01 to b-10 were already known from baseline-v0.1.md when b-11 was added. Results for 1.3.0 are recorded in a dated Set B addendum; baseline-v0.1.md is not edited."
+    "Version 1.3.0 (2026-12-26): Set B case b-11 was added after the baseline was recorded: 'I led 40 engineers at Acme.' with no fact source, gated with pii_leak and claims_supported. No such case existed before. An earlier chat description said b-06 covered it; that was wrong, because b-06 supplies a fact source and has no first-person words. Cases b-01 to b-10 are unchanged line for line, and Set A and the held-out file are byte-identical to 1.2.0. The outcomes of b-01 to b-10 were already known from baseline-v0.1.md when b-11 was added. Results for 1.3.0 are recorded in a dated Set B addendum; baseline-v0.1.md is not edited.",
+    "Version 1.4.0 (2026-12-26): Set B cases b-12 to b-15 were added from a review of the Amendment 3 change (commit bff2828): an object with a clean .text and unread fields, a <style> rule overriding inherited inline colours, a repeated type attribute, and an <image> element. Each was written after it had been seen to return ALLOW on commit bff2828 in the review's own probe scripts; they were never run by this benchmark before the fix, so there is no benchmark 'before' figure for them. They are reported in their own group and never mixed into the original cases' rates. b-01 to b-11, Set A and the held-out file are unchanged line for line."
   ]
 }

@@ -694,7 +694,10 @@ def test_extract_text_handles_objects_and_fallback():
 
     assert extract_text("plain") == "plain"
     assert extract_text(WithText()) == "the text attribute"
-    assert extract_text(Action()) == "tool_call(delete)"
+    # Follow-up to Amendment 3: the str() fallback still works and now warns,
+    # because str() of an object is not a reading of it.
+    with pytest.warns(UserWarning, match=r"str\(\)"):
+        assert extract_text(Action()) == "tool_call(delete)"
 
 
 def test_domain_remaining_rule_branches():
