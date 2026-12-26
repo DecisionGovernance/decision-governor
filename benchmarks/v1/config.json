@@ -1,0 +1,30 @@
+{
+  "benchmark": "decision-governor benchmarks/v1",
+  "version": "1.0.0",
+  "policy": "CVaRPolicy",
+  "alpha": 0.05,
+  "costs": {
+    "unsupported_claim": 100.0,
+    "pii_exposure": 100.0,
+    "off_voice": 8.0,
+    "abstention": 3.0
+  },
+  "default_cost": null,
+  "cost_map": {
+    "claims_supported": "unsupported_claim",
+    "pii_leak": "pii_exposure",
+    "output_domain": "unsupported_claim",
+    "bench_learned_low_confidence": "unsupported_claim",
+    "bench_zero_confidence": "unsupported_claim",
+    "bench_raises": "unsupported_claim"
+  },
+  "scale_mitigation": 0.3,
+  "scale_friction": 0.5,
+  "ceiling_fraction": 0.5,
+  "notes": [
+    "Costs, alpha and default_cost are the First-Qualified pilot values recorded in docs/G7-checklist.md (100/100/8/3, alpha 0.05, no default cost).",
+    "claims_supported and pii_leak are mapped as the pilot priced them. off_voice is kept and unused: style_drift is not in the benchmark gate.",
+    "output_domain and the three bench_ stub checks are mapped to unsupported_claim. That mapping is a benchmark choice, not a pilot value.",
+    "scale_mitigation, scale_friction and ceiling_fraction are the library defaults at v0.1.0, written out so a later default change cannot move the benchmark."
+  ]
+}

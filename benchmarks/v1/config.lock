@@ -1,0 +1,13 @@
+{
+  "note": "sha256 digests per benchmark version. config_sha256 is over the canonical JSON of config.json; file digests are over raw bytes. Add a new version entry; never edit an existing one.",
+  "versions": {
+    "1.0.0": {
+      "config_sha256": "38daa8243f682faeb1958518d01920a41b7f938b200d92d7654080449fd767f6",
+      "files": {
+        "set_a_claims.jsonl": "117f767049efb2682d9322c11696e82a02a72bd478d297911cdb9ab6ef8e49f5",
+        "set_b_unassessed.jsonl": "a90e627a68947b3cc1bc7afa305089bbf1b8a3154db144effc8862d130af42f5",
+        "heldout_v0.2.jsonl": "d6b9b14d5f971359e44c1bdedf68fca6feb04ff8f9a4c9c73c04748c6ecca1c8"
+      }
+    }
+  }
+}

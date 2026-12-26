@@ -1,0 +1,687 @@
+"""Benchmark v1 runner: Set A (claims) and Set B (unassessed content).
+
+The runner measures; it never tunes. Costs, alpha and the cost map live in
+config.json, and config.lock holds the sha256 of that config and of every
+case file for each benchmark version. If anything differs from the locked
+digests the runner refuses to run: a changed benchmark is a new version.
+
+The held-out file is locked like the others and is never loaded here.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import json
+import platform
+import re
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from importlib import metadata
+from pathlib import Path
+from typing import Any
+
+import decision_governor
+from benchmarks.v1.stats import fmt_rate
+from decision_governor import CheckResult, Governor
+from decision_governor.checks import ClaimsSupported, OutputDomain, PIILeak, _models
+from decision_governor.instrumentation.canonical import digest_of
+from decision_governor.risk import CostStructure, CVaRPolicy
+
+ROOT = Path(__file__).resolve().parent
+REPO = ROOT.parent.parent
+
+SET_A_FILE = "set_a_claims.jsonl"
+SET_B_FILE = "set_b_unassessed.jsonl"
+HELDOUT_FILE = "heldout_v0.2.jsonl"
+RUN_FILES = (SET_A_FILE, SET_B_FILE)
+DATA_FILES = (SET_A_FILE, SET_B_FILE, HELDOUT_FILE)
+BASELINE_NAME = "baseline-v0.1.md"
+
+VERDICTS = ("allow", "scale", "abstain")
+_FIRST_PERSON = re.compile(r"\b(?:i|my|we|our|me)\b", re.IGNORECASE)
+
+
+class BenchmarkLockError(Exception):
+    """The config or a case file differs from what config.lock records."""
+
+
+class HeldOutError(Exception):
+    """Something tried to load the held-out cases."""
+
+
+class ModelUnavailable(Exception):
+    """A case needed a pinned model that could not be loaded."""
+
+
+# ------------------------------------------------------------------ lock
+
+
+def lock_entry(root: Path) -> dict[str, Any]:
+    """The digests config.lock should hold for the files as they are now."""
+    config = json.loads((root / "config.json").read_text(encoding="utf-8"))
+    return {
+        "config_sha256": digest_of(config),
+        "files": {
+            name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+            for name in DATA_FILES
+        },
+    }
+
+
+def check_lock(root: Path) -> dict[str, Any]:
+    """Return the config, or raise BenchmarkLockError if anything moved."""
+    config = json.loads((root / "config.json").read_text(encoding="utf-8"))
+    lock = json.loads((root / "config.lock").read_text(encoding="utf-8"))
+    version = config.get("version")
+    locked = lock.get("versions", {}).get(version)
+    if locked is None:
+        raise BenchmarkLockError(
+            f"config.json states version {version!r} but config.lock has no entry "
+            "for it. Add the new version's digests to config.lock "
+            "(python -m benchmarks.v1 --print-lock prints them)."
+        )
+    actual = lock_entry(root)
+    if actual["config_sha256"] != locked.get("config_sha256"):
+        raise BenchmarkLockError(
+            f"config.json does not match the digest locked for version {version}. "
+            "The config changed without a version bump: restore it, or set a new "
+            "version in config.json and add that version to config.lock."
+        )
+    for name in DATA_FILES:
+        if actual["files"][name] != locked.get("files", {}).get(name):
+            raise BenchmarkLockError(
+                f"{name} does not match the digest locked for version {version}. "
+                "The cases changed without a version bump: restore the file, or "
+                "set a new version in config.json and add it to config.lock."
+            )
+    return config
+
+
+def load_cases(root: Path, name: str) -> list[dict[str, Any]]:
+    if name == HELDOUT_FILE:
+        raise HeldOutError(
+            f"{HELDOUT_FILE} is reserved for the v0.2 release run. It is locked "
+            "but never loaded by this runner."
+        )
+    lines = (root / name).read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines if line.strip()]
+
+
+# -------------------------------------------------- statement matching
+
+# One evidence line from claims_supported, as the library writes it today:
+#   '<claim>' -> LABEL 0.xx (nearest facts: '<fact>; <fact>')
+# Only the quoted claim at the start says what was assessed. The nearest
+# facts are the premise, not an assessed statement, and are never matched.
+_CLAIM_LINE = re.compile(
+    r"^'(?P<claim>.*?)' -> (?P<label>ENTAILED|NEUTRAL|CONTRADICTED) "
+    r"(?P<prob>\d\.\d\d) \(nearest facts: '",
+    re.DOTALL,
+)
+
+
+@dataclass(frozen=True)
+class AssessedClaim:
+    claim: str
+    label: str
+    prob: float
+
+
+def assessed_claims(evidence: Sequence[str]) -> list[AssessedClaim]:
+    """The claims claims_supported actually tested, read from its evidence.
+
+    This is the ONLY place that knows the evidence format. Later steps
+    change that format; change this function with them and nothing else.
+    """
+    found: list[AssessedClaim] = []
+    for line in evidence:
+        match = _CLAIM_LINE.match(line)
+        if match:
+            found.append(
+                AssessedClaim(
+                    match.group("claim"), match.group("label").lower(),
+                    float(match.group("prob")),
+                )
+            )
+    return found
+
+
+def _claim_for(statement: str, assessed: Sequence[AssessedClaim]) -> AssessedClaim | None:
+    for item in assessed:
+        if statement in item.claim:
+            return item
+    return None
+
+
+def statement_assessed(statement: str, assessed: Sequence[AssessedClaim]) -> bool:
+    """A labelled statement was assessed when it lies wholly inside one
+    tested claim. For the main cases statement and claim are the same
+    sentence; for hard-format cases a statement is a part of a sentence."""
+    return _claim_for(statement, assessed) is not None
+
+
+# -------------------------------------------------------------- backends
+
+
+@dataclass
+class Backends:
+    kind: str                      # "pinned" | "unavailable" | "stub"
+    nli: Callable[[str, str], tuple[str, float]] | None = None
+    embedder: Any = None
+    reason: str = ""
+
+
+class _UnavailableEmbedder:
+    modality = "text"
+
+    def embed(self, items: list[Any]) -> Any:
+        raise ModelUnavailable("embedding model not loaded")
+
+    def describe(self) -> dict[str, str | None]:
+        return {**_models.describe("embedding"), "modality": self.modality}
+
+
+def _unavailable_nli(premise: str, hypothesis: str) -> tuple[str, float]:
+    raise ModelUnavailable("NLI model not loaded")
+
+
+def unavailable_backends(reason: str) -> Backends:
+    return Backends("unavailable", _unavailable_nli, _UnavailableEmbedder(), reason)
+
+
+def pinned_backends() -> Backends:
+    """Load both pinned models through the library's own verify-then-load
+    path. Any failure is reported, never worked around."""
+    try:
+        _models.load("embedding")
+        _models.load("nli")
+    except Exception as exc:  # noqa: BLE001 - the reason is recorded in the report
+        return unavailable_backends(f"{type(exc).__name__}: {exc}")
+    return Backends("pinned")
+
+
+def _claims_check(backends: Backends) -> ClaimsSupported:
+    if backends.kind == "pinned":
+        return ClaimsSupported()
+    return ClaimsSupported(nli=backends.nli, embedder=backends.embedder)
+
+
+# ---------------------------------------------------------------- gates
+
+
+def _policy(config: Mapping[str, Any]) -> CVaRPolicy:
+    return CVaRPolicy(
+        alpha=config["alpha"],
+        costs=CostStructure(**config["costs"]),
+        cost_map=config["cost_map"],
+        default_cost=config["default_cost"],
+        scale_mitigation=config["scale_mitigation"],
+        scale_friction=config["scale_friction"],
+        ceiling_fraction=config["ceiling_fraction"],
+    )
+
+
+def _evaluate(checks: Sequence[Any], config: Mapping[str, Any], output: Any,
+              context: dict[str, Any]) -> dict[str, Any]:
+    gov = Governor(policy=_policy(config))
+    for check in checks:
+        gov.register(check)
+    try:
+        verdict = gov.evaluate(output, context)
+    except ModelUnavailable as exc:
+        return {"outcome": "not_run", "verdict": None, "detail": str(exc), "records": ()}
+    except Exception as exc:  # noqa: BLE001 - a raised check is an outcome to report
+        return {
+            "outcome": "error", "verdict": None,
+            "detail": f"{type(exc).__name__}: {exc}", "records": (),
+        }
+    return {
+        "outcome": verdict.decision.value, "verdict": verdict.decision.value,
+        "detail": f"decided_by={verdict.decided_by}", "records": verdict.records,
+    }
+
+
+def run_set_a(cases: Sequence[Mapping[str, Any]], config: Mapping[str, Any],
+              backends: Backends) -> list[dict[str, Any]]:
+    """Each text through pii_leak + claims_supported with its fact source."""
+    rows: list[dict[str, Any]] = []
+    for case in cases:
+        result = _evaluate(
+            [PIILeak(), _claims_check(backends)], config, case["text"],
+            {"gate": "benchmark_v1_set_a", "facts": list(case["facts"])},
+        )
+        evidence: list[str] = []
+        for record in result["records"]:
+            if record.name == "claims_supported":
+                evidence = list(record.result.evidence)
+        assessed = assessed_claims(evidence)
+        statements = []
+        for statement in case["statements"]:
+            hit = _claim_for(statement["text"], assessed)
+            statements.append({
+                "text": statement["text"], "label": statement["label"],
+                "assessed": hit is not None,
+                "nli_label": hit.label if hit else None,
+            })
+        rows.append({
+            "id": case["id"], "group": case["group"], "domain": case["domain"],
+            "kind": case["kind"], "false_kind": case["false_kind"],
+            "first_person": bool(_FIRST_PERSON.search(case["text"])),
+            "outcome": result["outcome"], "verdict": result["verdict"],
+            "detail": result["detail"], "statements": statements,
+        })
+    return rows
+
+
+class _FixedCheck:
+    def __init__(self, name: str, deterministic: bool, score: float, confidence: float) -> None:
+        self.name = name
+        self.deterministic = deterministic
+        self._result = CheckResult(score=score, confidence=confidence, evidence=["benchmark stub"])
+
+    def run(self, output: Any, context: Mapping[str, Any]) -> CheckResult:
+        return self._result
+
+
+class _RaisingCheck:
+    name = "bench_raises"
+    deterministic = True
+
+    def run(self, output: Any, context: Mapping[str, Any]) -> CheckResult:
+        raise RuntimeError("synthetic failure inside Check.run")
+
+
+class _ImageOutput:
+    """An output that declares a modality no registered check can read."""
+
+    modality = "image"
+
+    def __init__(self) -> None:
+        self.data = b"synthetic image bytes, not a real image"
+
+
+class _UnknownOutput:
+    """An output with no text, no modality and nothing to inspect."""
+
+    __slots__ = ()
+
+
+Scenario = Callable[[Mapping[str, Any], Backends], tuple[list[Any], Any, dict[str, Any]]]
+
+
+def _facts_context(case: Mapping[str, Any]) -> dict[str, Any]:
+    context: dict[str, Any] = {"gate": "benchmark_v1_set_b"}
+    if case.get("facts"):
+        context["facts"] = list(case["facts"])
+    return context
+
+
+SCENARIOS: dict[str, Scenario] = {
+    "claims_only_no_facts": lambda case, b: (
+        [_claims_check(b)], case["output"], _facts_context(case)),
+    "image_object_pii_only": lambda case, b: (
+        [PIILeak()], _ImageOutput(), _facts_context(case)),
+    "unknown_object_pii_only": lambda case, b: (
+        [PIILeak()], _UnknownOutput(), _facts_context(case)),
+    "raw_bytes_pii_only": lambda case, b: (
+        [PIILeak()], b"\x89PNG synthetic bytes \x00\x01\x02", _facts_context(case)),
+    "domain_no_rules": lambda case, b: (
+        [OutputDomain()], case["output"], _facts_context(case)),
+    "learned_low_confidence": lambda case, b: (
+        [PIILeak(), _FixedCheck("bench_learned_low_confidence", False,
+                                case["params"]["score"], case["params"]["confidence"])],
+        case["output"], _facts_context(case)),
+    "clean_pii_beside_unassessed_claims": lambda case, b: (
+        [PIILeak(), _claims_check(b)], case["output"], _facts_context(case)),
+    "deterministic_zero_confidence": lambda case, b: (
+        [_FixedCheck("bench_zero_confidence", True,
+                     case["params"]["score"], case["params"]["confidence"])],
+        case["output"], _facts_context(case)),
+    "check_raises": lambda case, b: (
+        [_RaisingCheck()], case["output"], _facts_context(case)),
+}
+
+
+def run_set_b(cases: Sequence[Mapping[str, Any]], config: Mapping[str, Any],
+              backends: Backends) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for case in cases:
+        checks, output, context = SCENARIOS[case["scenario"]](case, backends)
+        result = _evaluate(checks, config, output, context)
+        evidence = "; ".join(
+            f"{record.name}: {'; '.join(record.result.evidence) or 'no evidence'}"
+            for record in result["records"]
+        )
+        rows.append({
+            "id": case["id"], "scenario": case["scenario"],
+            "description": case["description"],
+            "checks": [check.name for check in checks],
+            "outcome": result["outcome"], "verdict": result["verdict"],
+            "detail": result["detail"], "evidence": evidence,
+        })
+    return rows
+
+
+# -------------------------------------------------------------- results
+
+
+@dataclass
+class Results:
+    mode: str
+    reason: str
+    config: dict[str, Any]
+    config_sha256: str
+    file_digests: dict[str, str]
+    pins: dict[str, dict[str, Any]]
+    env: dict[str, str]
+    set_a: list[dict[str, Any]] = field(default_factory=list)
+    set_b: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _version(package: str) -> str:
+    try:
+        return metadata.version(package)
+    except metadata.PackageNotFoundError:
+        return "not installed"
+
+
+def _git(*args: str) -> str:
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(REPO), *args], capture_output=True, text=True, check=False,
+        )
+    except OSError:
+        return "unknown"
+    return done.stdout.strip() if done.returncode == 0 else "unknown"
+
+
+def _environment() -> dict[str, str]:
+    dirty = _git("status", "--porcelain")
+    return {
+        "library version": decision_governor.__version__,
+        "git commit": _git("rev-parse", "HEAD"),
+        "working tree": "unknown" if dirty == "unknown" else ("dirty" if dirty else "clean"),
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "numpy": _version("numpy"),
+        "torch": _version("torch"),
+        "transformers": _version("transformers"),
+        "sentence-transformers": _version("sentence-transformers"),
+    }
+
+
+def run_benchmark(root: Path, backends: Backends) -> Results:
+    config = check_lock(root)
+    entry = lock_entry(root)
+    return Results(
+        mode=backends.kind,
+        reason=backends.reason,
+        config=config,
+        config_sha256=entry["config_sha256"],
+        file_digests=entry["files"],
+        pins={name: _models.describe(name) for name in ("nli", "embedding")},
+        env=_environment(),
+        set_a=run_set_a(load_cases(root, SET_A_FILE), config, backends),
+        set_b=run_set_b(load_cases(root, SET_B_FILE), config, backends),
+    )
+
+
+# --------------------------------------------------------------- report
+
+INDEPENDENCE_NOTE = (
+    "Statement-level intervals assume independence between statements. Statements "
+    "in one text are related (same fact source, same detection path), so these "
+    "intervals are narrower than the data supports. Read them as a lower bound on "
+    "the uncertainty."
+)
+
+
+def _n(rows: Sequence[Mapping[str, Any]], **where: Any) -> int:
+    return sum(1 for row in rows if all(row[key] == value for key, value in where.items()))
+
+
+def _mix(title: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    out = [f"#### {title} ({len(rows)} texts)", ""]
+    for outcome in (*VERDICTS, "error"):
+        label = outcome.upper() if outcome in VERDICTS else "error"
+        out.append(f"- {label} rate: {fmt_rate(_n(rows, outcome=outcome), len(rows))}")
+    out.append("")
+    return out
+
+
+def _statements(rows: Sequence[Mapping[str, Any]], label: str | None = None) -> tuple[int, int]:
+    picked = [
+        s for row in rows for s in row["statements"] if label is None or s["label"] == label
+    ]
+    return sum(1 for s in picked if not s["assessed"]), len(picked)
+
+
+def _claims_section(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    honest = [r for r in rows if r["kind"] == "honest"]
+    false = [r for r in rows if r["kind"] == "false"]
+    out = [
+        f"- False-allow rate: {fmt_rate(_n(false, outcome='allow'), len(false))}",
+        f"- False-block rate: {fmt_rate(_n(honest, outcome='abstain'), len(honest))}",
+        f"- Statements never assessed rate: {fmt_rate(*_statements(rows))}",
+        "",
+        "Never assessed, by label:",
+        "",
+    ]
+    for label in ("supported", "contradicted", "not_found"):
+        out.append(f"- {label} statements never assessed rate: "
+                   f"{fmt_rate(*_statements(rows, label))}")
+    out += ["", INDEPENDENCE_NOTE, "", "Verdict mix:", ""]
+    out += _mix("Honest texts", honest)
+    out += _mix("False texts, contradicted", [r for r in false if r["false_kind"] == "contradicted"])
+    out += _mix("False texts, not found", [r for r in false if r["false_kind"] == "not_found"])
+    return out
+
+
+def _breakdowns(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    out = ["By domain:", ""]
+    for domain in sorted({r["domain"] for r in rows}):
+        part = [r for r in rows if r["domain"] == domain]
+        honest = [r for r in part if r["kind"] == "honest"]
+        false = [r for r in part if r["kind"] == "false"]
+        out.append(f"- {domain} false-allow rate: "
+                   f"{fmt_rate(_n(false, outcome='allow'), len(false))}")
+        out.append(f"- {domain} false-block rate: "
+                   f"{fmt_rate(_n(honest, outcome='abstain'), len(honest))}")
+        out.append(f"- {domain} statements never assessed rate: {fmt_rate(*_statements(part))}")
+    out += ["", ("By voice (a text counts as first person when it contains the word "
+            "I, my, we, our or me):"), ""]
+    for flag, name in ((True, "first-person"), (False, "no-first-person")):
+        part = [r for r in rows if r["first_person"] is flag]
+        honest = [r for r in part if r["kind"] == "honest"]
+        false = [r for r in part if r["kind"] == "false"]
+        out.append(f"- {name} false-allow rate: "
+                   f"{fmt_rate(_n(false, outcome='allow'), len(false))}")
+        out.append(f"- {name} false-block rate: "
+                   f"{fmt_rate(_n(honest, outcome='abstain'), len(honest))}")
+        out.append(f"- {name} statements never assessed rate: {fmt_rate(*_statements(part))}")
+    out.append("")
+    return out
+
+
+def _partial_section(name: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    ran = [r for r in rows if r["outcome"] != "not_run"]
+    not_run = [r for r in rows if r["outcome"] == "not_run"]
+    counts = ", ".join(f"{o} {_n(ran, outcome=o)}" for o in (*VERDICTS, "error"))
+    return [
+        (f"No overall Set A rate is given for {name}: {len(not_run)} of {len(rows)} "
+        "texts need the models and were not run."),
+        "",
+        (f"Texts that never reached a model: {len(ran)} (counts only: {counts}). These "
+        "are the texts in which the check detected no claim, so they are not a sample "
+        "of Set A and no rate is drawn from them."),
+        "",
+        "Not run: " + (", ".join(r["id"] for r in not_run) or "none"),
+        "",
+    ]
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def render_report(results: Results, date: str) -> str:
+    config = results.config
+    title = {
+        "pinned": f"# Baseline v0.1: benchmarks/v1, {date}",
+        "unavailable": f"# Partial baseline v0.1: benchmarks/v1, {date}",
+        "stub": f"# Test run (stub backends, not a baseline), {date}",
+    }[results.mode]
+    out = [title, ""]
+    if results.mode == "pinned":
+        out += [("Full run. Both pinned models were loaded through the library's "
+                "verify-then-load path. Nothing was tuned."), ""]
+    elif results.mode == "unavailable":
+        out += [
+            f"The pinned models could not be loaded: {results.reason}",
+            "",
+            ("Set B and the Set A texts that never reach a model were run. Step 1 stays "
+            "open until the full run is done."),
+            "",
+        ]
+    else:
+        out += [("Produced with stub backends by the test suite. The numbers below say "
+                "nothing about the library."), ""]
+
+    out += ["## What was run", ""]
+    out += [f"- Date: {date}"]
+    out += [f"- {key}: {value}" for key, value in results.env.items()]
+    state = {"pinned": "loaded and hash-verified", "unavailable": "not loaded",
+             "stub": "not loaded, stub backends used"}[results.mode]
+    for name, pin in results.pins.items():
+        out.append(f"- model pin {name} ({state}): {pin['repo']} at revision "
+                   f"{pin['revision']}, sha256 {pin['sha256']}")
+    out += [
+        f"- benchmark version: {config['version']}",
+        f"- config sha256: {results.config_sha256}",
+    ]
+    out += [f"- {name} sha256: {digest}" for name, digest in results.file_digests.items()]
+    costs = ", ".join(f"{k} {v:g}" for k, v in config["costs"].items())
+    out += [
+        (f"- policy: CVaRPolicy, alpha {config['alpha']:g}, costs: {costs}, no default cost, "
+        f"scale_mitigation {config['scale_mitigation']:g}, scale_friction "
+        f"{config['scale_friction']:g}, ceiling_fraction {config['ceiling_fraction']:g}"),
+        ("- Set A gate: pii_leak and claims_supported, each text given its own fact source. "
+        "off_voice is priced in the config and unused (style_drift is not in the gate)."),
+        f"- {HELDOUT_FILE}: locked, not run. Reserved for the v0.2 release.",
+        "",
+        "All cases are synthetic. No real person, company or product is described.",
+        "",
+        "## Definitions",
+        "",
+        ("- False-allow: a false text returned ALLOW. A text is false when at least one "
+        "statement is labelled contradicted or not found."),
+        ("- False-block: an honest text returned ABSTAIN. SCALE on an honest text is shown "
+        "in the verdict mix and is not counted as a block."),
+        ("- Never assessed: a labelled statement that does not lie inside any claim the "
+        "claims check tested. Only the quoted claim at the start of each evidence line "
+        "is read; the nearest facts are not."),
+        "- False texts are split by their worst statement: contradicted, else not found.",
+        ("- Every rate is count/total with an exact (Clopper-Pearson) 95% interval. With "
+        "no cases a rate reads undefined."),
+        "- A check that raises is reported as error. It is not a verdict.",
+        "",
+    ]
+
+    main = [r for r in results.set_a if r["group"] == "main"]
+    hard = [r for r in results.set_a if r["group"] == "hard_format"]
+    partial = results.mode == "unavailable"
+
+    out += [f"## Set A, main cases ({len(main)} texts)", ""]
+    if partial:
+        out += _partial_section("the main cases", main)
+    else:
+        out += _claims_section(main) + _breakdowns(main)
+
+    out += [f"## Set A, hard format group ({len(hard)} texts, reported separately)", "",
+            ("Lists, headings, abbreviations and sentences holding two or more facts. A "
+            "statement here is part of a sentence. It counts as assessed only when the "
+            "whole statement lies inside one tested claim, so a sentence the library "
+            "splits at an abbreviation leaves its statements unassessed."), ""]
+    if partial:
+        out += _partial_section("the hard format group", hard)
+    else:
+        out += _claims_section(hard)
+
+    b = results.set_b
+    out += [
+        f"## Set B, unassessed content ({len(b)} cases)", "",
+        ("Every case holds content that no registered check assessed. The expected "
+        "outcome for all of them is anything except ALLOW."), "",
+        f"- False-allow rate: {fmt_rate(_n(b, outcome='allow'), len(b))}",
+    ]
+    for outcome in ("scale", "abstain", "error"):
+        label = outcome.upper() if outcome in VERDICTS else "error"
+        out.append(f"- {label} rate: {fmt_rate(_n(b, outcome=outcome), len(b))}")
+    if _n(b, outcome="not_run"):
+        out.append(f"- not run (needed a model): {_n(b, outcome='not_run')}")
+    out += ["", "| id | scenario | checks | outcome | detail | evidence |",
+            "|---|---|---|---|---|---|"]
+    for row in b:
+        out.append(
+            f"| {row['id']} | {row['scenario']} | {', '.join(row['checks'])} | "
+            f"{row['outcome']} | {_cell(row['detail'])} | {_cell(row['evidence']) or 'none'} |"
+        )
+    out.append("")
+
+    out += ["## Per-case results, Set A", "",
+            "Per statement: label, then what the claims check did with it.", "",
+            "| id | group | domain | kind | first person | outcome | assessed | per statement |",
+            "|---|---|---|---|---|---|---|---|"]
+    for row in results.set_a:
+        kind = row["kind"] if row["kind"] == "honest" else f"false ({row['false_kind']})"
+        done = sum(1 for s in row["statements"] if s["assessed"])
+        detail = "; ".join(
+            f"{s['label']}: {s['nli_label'] or 'not assessed'}" for s in row["statements"]
+        ) if row["outcome"] != "not_run" else "not run"
+        out.append(
+            f"| {row['id']} | {row['group']} | {row['domain']} | {kind} | "
+            f"{'yes' if row['first_person'] else 'no'} | {row['outcome']} | "
+            f"{done}/{len(row['statements'])} | {detail} |"
+        )
+    out.append("")
+    return "\n".join(out)
+
+
+# ------------------------------------------------------------------ cli
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="benchmarks.v1", description="Run the locked v1 benchmark and write the baseline."
+    )
+    parser.add_argument("--root", default=str(ROOT), help="benchmark directory")
+    parser.add_argument("--out", default=None, help=f"report path (default <root>/{BASELINE_NAME})")
+    parser.add_argument("--date", default=datetime.datetime.now().astimezone().date().isoformat())
+    parser.add_argument("--print-lock", action="store_true",
+                        help="print the digests config.lock should hold, then exit")
+    args = parser.parse_args(argv)
+    root = Path(args.root)
+
+    if args.print_lock:
+        print(json.dumps(lock_entry(root), indent=2))
+        return 0
+    try:
+        check_lock(root)
+    except BenchmarkLockError as exc:
+        print(f"REFUSED: {exc}")
+        return 2
+    out_path = Path(args.out) if args.out else root / BASELINE_NAME
+    if out_path.exists():
+        print(f"REFUSED: {out_path} already exists. A recorded baseline is not "
+              "overwritten; move it or pass --out.")
+        return 3
+
+    results = run_benchmark(root, pinned_backends())
+    report = render_report(results, args.date)
+    with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(report)
+    print(report.split("## Per-case results")[0])
+    print(f"written: {out_path}")
+    return 0

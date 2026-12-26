@@ -92,3 +92,4 @@ extend-immutable-calls = ["fastapi.Depends"]
 [tool.pytest.ini_options]
 addopts = "-q --cov=decision_governor --cov-report=term-missing"
 testpaths = ["tests"]
+pythonpath = ["."]   # tests import the top-level benchmarks/ package (not shipped in the wheel)

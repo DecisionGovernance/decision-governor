@@ -1,0 +1,325 @@
+"""benchmarks/v1: tests for the benchmark's own machinery.
+
+These check the runner, the lock, the interval arithmetic and the shape of
+the case files. None of them asserts a score the library produces: the
+benchmark exists to record those numbers, not to gate on them.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from benchmarks.v1 import runner
+from benchmarks.v1.stats import clopper_pearson, fmt_rate
+from decision_governor.checks import PIILeak, claims
+
+ROOT = runner.ROOT
+LABELS = {"supported", "contradicted", "not_found"}
+DOMAINS = {"cover_letter", "support_reply", "product_answer", "contract_summary"}
+RATE = re.compile(r"\d+/\d+ = \d\.\d{3} \(95% exact CI \d\.\d{3} to \d\.\d{3}\)")
+
+
+def _read(name: str) -> list[dict]:
+    lines = (ROOT / name).read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines if line.strip()]
+
+
+def _set_a(group: str) -> list[dict]:
+    return [c for c in _read("set_a_claims.jsonl") if c["group"] == group]
+
+
+class _StubEmbedder:
+    modality = "text"
+
+    def embed(self, items):
+        return np.ones((len(items), 4))
+
+    def describe(self):
+        return {"repo": "tests/stub", "revision": "stub", "sha256": "stub", "modality": "text"}
+
+
+def _stub_backends() -> runner.Backends:
+    return runner.Backends(
+        kind="stub", nli=lambda premise, hypothesis: ("neutral", 0.7),
+        embedder=_StubEmbedder(), reason="test double",
+    )
+
+
+@pytest.fixture()
+def copy_root(tmp_path) -> Path:
+    target = tmp_path / "v1"
+    target.mkdir()
+    for name in (*runner.DATA_FILES, "config.json", "config.lock"):
+        shutil.copyfile(ROOT / name, target / name)
+    return target
+
+
+# ------------------------------------------------------------- intervals
+
+
+@pytest.mark.parametrize("k, n, lo, hi", [
+    (0, 10, 0.0, 0.3085),
+    (5, 10, 0.1871, 0.8129),
+    (10, 10, 0.6915, 1.0),
+    (1, 1, 0.025, 1.0),
+])
+def test_exact_interval_matches_known_values(k, n, lo, hi):
+    low, high = clopper_pearson(k, n)
+    assert low == pytest.approx(lo, abs=1e-4)
+    assert high == pytest.approx(hi, abs=1e-4)
+
+
+def test_zero_denominator_reads_undefined_not_zero():
+    assert clopper_pearson(0, 0) is None
+    shown = fmt_rate(0, 0)
+    assert "undefined" in shown
+    assert "0.0" not in shown and "CI" not in shown
+
+
+def test_rate_line_carries_count_and_interval():
+    assert RATE.fullmatch(fmt_rate(5, 10))
+    assert fmt_rate(5, 10).startswith("5/10 = 0.500 ")
+
+
+# ------------------------------------------------------------------ lock
+
+
+def test_committed_lock_matches_committed_files():
+    config = runner.check_lock(ROOT)
+    assert config["alpha"] == 0.05
+    assert config["costs"] == {
+        "unsupported_claim": 100.0, "pii_exposure": 100.0,
+        "off_voice": 8.0, "abstention": 3.0,
+    }
+    assert config["default_cost"] is None
+
+
+@pytest.mark.parametrize("edit", [
+    lambda c: c.__setitem__("alpha", 0.10),
+    lambda c: c["costs"].__setitem__("abstention", 30.0),
+    lambda c: c["cost_map"].__setitem__("pii_leak", "off_voice"),
+])
+def test_runner_refuses_changed_config_without_version_bump(copy_root, edit, capsys):
+    config = json.loads((copy_root / "config.json").read_text(encoding="utf-8"))
+    edit(config)
+    (copy_root / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(runner.BenchmarkLockError, match="version bump"):
+        runner.check_lock(copy_root)
+    assert runner.main(["--root", str(copy_root)]) == 2
+    assert "version bump" in capsys.readouterr().out
+    assert not (copy_root / "baseline-v0.1.md").exists()
+
+
+def test_runner_refuses_version_bump_without_lock_entry(copy_root):
+    config = json.loads((copy_root / "config.json").read_text(encoding="utf-8"))
+    config["version"] = "9.9.9"
+    (copy_root / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(runner.BenchmarkLockError, match="config.lock"):
+        runner.check_lock(copy_root)
+
+
+@pytest.mark.parametrize("name", list(runner.DATA_FILES))
+def test_runner_refuses_changed_case_file(copy_root, name):
+    with open(copy_root / name, "ab") as handle:
+        handle.write(b"\n")
+    with pytest.raises(runner.BenchmarkLockError, match=re.escape(name)):
+        runner.check_lock(copy_root)
+    assert runner.main(["--root", str(copy_root)]) == 2
+
+
+def test_runner_refuses_to_overwrite_a_recorded_baseline(copy_root, capsys):
+    (copy_root / "baseline-v0.1.md").write_text("recorded", encoding="utf-8")
+    assert runner.main(["--root", str(copy_root)]) == 3
+    assert (copy_root / "baseline-v0.1.md").read_text(encoding="utf-8") == "recorded"
+    assert "already exists" in capsys.readouterr().out
+
+
+def test_held_out_file_is_locked_but_never_loaded(copy_root):
+    assert runner.HELDOUT_FILE in runner.DATA_FILES
+    assert runner.HELDOUT_FILE not in runner.RUN_FILES
+    with pytest.raises(runner.HeldOutError):
+        runner.load_cases(ROOT, runner.HELDOUT_FILE)
+    results = runner.run_benchmark(copy_root, _stub_backends())
+    ran = {r["id"] for r in results.set_a} | {r["id"] for r in results.set_b}
+    assert not ran & {c["id"] for c in _read(runner.HELDOUT_FILE)}
+
+
+# ------------------------------------------------------------ case files
+
+
+def _check_claim_cases(cases: list[dict]) -> None:
+    for case in cases:
+        assert case["synthetic"] is True, case["id"]
+        assert case["domain"] in DOMAINS, case["id"]
+        assert case["facts"] and all(isinstance(f, str) for f in case["facts"]), case["id"]
+        assert case["statements"], case["id"]
+        labels = [s["label"] for s in case["statements"]]
+        assert set(labels) <= LABELS, case["id"]
+        if case["kind"] == "honest":
+            assert set(labels) == {"supported"}, case["id"]
+            assert case["false_kind"] is None, case["id"]
+        else:
+            assert case["kind"] == "false", case["id"]
+            expected = "contradicted" if "contradicted" in labels else "not_found"
+            assert expected in labels and case["false_kind"] == expected, case["id"]
+
+
+def test_set_a_main_has_the_required_shape():
+    cases = _set_a("main")
+    honest = [c for c in cases if c["kind"] == "honest"]
+    false = [c for c in cases if c["kind"] == "false"]
+    assert 33 <= len(honest) <= 37 and 33 <= len(false) <= 37
+    assert len({c["id"] for c in _read("set_a_claims.jsonl")}) == len(_read("set_a_claims.jsonl"))
+    _check_claim_cases(cases)
+    not_letters = [c for c in cases if c["domain"] != "cover_letter"]
+    assert len(not_letters) * 2 >= len(cases)
+    assert {c["domain"] for c in cases} == DOMAINS
+    false_tags = {tag for c in false for tag in c["tags"]}
+    assert {"no_first_person", "changed_number", "changed_date", "changed_title",
+            "changed_employer", "readme_renews_annually"} <= false_tags
+    assert any("honest_rewording" in c["tags"] for c in honest)
+    assert {c["false_kind"] for c in false} == {"contradicted", "not_found"}
+
+
+def test_set_a_main_statements_are_one_sentence_each():
+    # The library's own segmentation must return exactly the labelled
+    # statements, so "assessed" can be decided statement by statement.
+    for case in _set_a("main"):
+        assert claims.segment(case["text"]) == [s["text"] for s in case["statements"]], case["id"]
+
+
+def test_hard_format_group_is_separate_and_covers_the_named_formats():
+    cases = _set_a("hard_format")
+    assert 8 <= len(cases) <= 12
+    _check_claim_cases(cases)
+    tags = {tag for c in cases for tag in c["tags"]}
+    assert {"list", "headings", "abbreviations", "multi_fact_sentence",
+            "readme_renews_annually"} <= tags
+    for case in cases:
+        for statement in case["statements"]:
+            assert statement["text"] in case["text"], case["id"]
+    readme = next(c for c in cases if "readme_renews_annually" in c["tags"])
+    assert readme["text"] == "The contract runs for three years and renews annually."
+    assert readme["facts"] == ["The contract runs for three years."]
+
+
+def test_set_b_lists_every_required_scenario():
+    cases = _read("set_b_unassessed.jsonl")
+    assert {c["scenario"] for c in cases} == set(runner.SCENARIOS)
+    assert set(runner.SCENARIOS) == {
+        "claims_only_no_facts", "image_object_pii_only", "unknown_object_pii_only",
+        "raw_bytes_pii_only", "domain_no_rules", "learned_low_confidence",
+        "clean_pii_beside_unassessed_claims", "deterministic_zero_confidence",
+        "check_raises",
+    }
+    assert all(c["synthetic"] is True and c["expected"] == "not_allow" for c in cases)
+
+
+def test_held_out_file_has_the_same_schema():
+    # Structure only. No library code is run on the held-out cases.
+    cases = _read(runner.HELDOUT_FILE)
+    assert 18 <= len(cases) <= 22
+    _check_claim_cases(cases)
+    assert all(c["group"] == "held_out" for c in cases)
+    assert not {c["id"] for c in cases} & {c["id"] for c in _read("set_a_claims.jsonl")}
+
+
+def test_case_files_have_no_em_dashes():
+    for name in runner.DATA_FILES:
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert "\u2014" not in text and "\u2013" not in text, name
+
+
+def test_run_cases_contain_nothing_the_pii_check_flags():
+    check = PIILeak()
+    for case in _read("set_a_claims.jsonl"):
+        for text in (case["text"], *case["facts"]):
+            assert check.run(text, {}).evidence == [], (case["id"], text)
+    for case in _read("set_b_unassessed.jsonl"):
+        for text in (case.get("output") or "", *(case.get("facts") or [])):
+            assert check.run(text, {}).evidence == [], (case["id"], text)
+
+
+# ------------------------------------------------- statement matching
+
+
+def test_assessed_claims_reads_only_the_quoted_claim_at_the_start():
+    evidence = [
+        ("'The fee is 60 dollars.' -> CONTRADICTED 0.91 "
+        "(nearest facts: 'The fee is 6 dollars.; It renews annually.')"),
+        "'It doesn't renew.' -> NEUTRAL 0.55 (nearest facts: 'The term is one year.')",
+    ]
+    found = runner.assessed_claims(evidence)
+    assert [(c.claim, c.label) for c in found] == [
+        ("The fee is 60 dollars.", "contradicted"),
+        ("It doesn't renew.", "neutral"),
+    ]
+    assert found[0].prob == pytest.approx(0.91)
+    # A statement that appears only among the nearest facts was not assessed.
+    assert not runner.statement_assessed("It renews annually.", found)
+    assert not runner.statement_assessed("The fee is 6 dollars.", found)
+    assert runner.statement_assessed("The fee is 60 dollars.", found)
+    # A fact-level statement inside an assessed sentence counts as assessed.
+    assert runner.statement_assessed("60 dollars", found)
+
+
+def test_assessed_claims_ignores_lines_that_are_not_claim_verdicts():
+    assert runner.assessed_claims([
+        "n/a: no facts provided in context['facts']",
+        "no verifiable claims detected",
+        "email: j***@***.com at offset 3",
+    ]) == []
+
+
+# ---------------------------------------------------------- the runner
+
+
+def test_stub_run_reports_every_rate_with_count_and_interval(copy_root):
+    results = runner.run_benchmark(copy_root, _stub_backends())
+    report = runner.render_report(results, date="2026-12-26")
+    assert report.startswith("# Test run")  # a stub run is never a baseline
+    assert "\u2014" not in report
+    for line in report.splitlines():
+        if line.startswith("- ") and " rate: " in line:
+            value = line.split(" rate: ", 1)[1]
+            assert RATE.match(value) or value.startswith("undefined"), line
+    assert len(RATE.findall(report)) >= 20
+    for heading in ("Honest texts", "False texts, contradicted", "False texts, not found"):
+        assert heading in report
+    assert "hard format" in report.lower()
+    assert "assume independence" in report
+    assert results.config_sha256 in report
+    for pin in results.pins.values():
+        assert pin["revision"] in report and pin["sha256"] in report
+    assert runner.HELDOUT_FILE in report and "not run" in report
+
+
+def test_raised_check_is_reported_as_error_not_as_a_verdict(copy_root):
+    results = runner.run_benchmark(copy_root, _stub_backends())
+    by_scenario = {r["scenario"]: r for r in results.set_b}
+    assert len(by_scenario) == 9
+    raised = by_scenario["check_raises"]
+    assert raised["outcome"] == "error" and raised["verdict"] is None
+    assert "RuntimeError" in raised["detail"]
+
+
+def test_unavailable_models_give_a_partial_baseline(copy_root):
+    backends = runner.unavailable_backends("MemoryError: synthetic test reason")
+    results = runner.run_benchmark(copy_root, backends)
+    report = runner.render_report(results, date="2026-12-26")
+    assert report.startswith("# Partial baseline")
+    assert "MemoryError: synthetic test reason" in report
+    assert "No overall Set A rate is given" in report
+    # Set B and the cases that never reach a model still ran.
+    assert {r["outcome"] for r in results.set_b} <= {"allow", "scale", "abstain", "error"}
+    not_run = [r for r in results.set_a if r["outcome"] == "not_run"]
+    ran = [r for r in results.set_a if r["outcome"] != "not_run"]
+    assert not_run and ran
+    for row in not_run:
+        assert row["id"] in report
+    assert "Step 1 stays open" in report

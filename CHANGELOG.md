@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+### Added
+- benchmarks/v1: a locked, synthetic benchmark (claims and unassessed content) with a runner, `python -m benchmarks.v1`, that reports false-allow, false-block, never-assessed and verdict-mix rates with exact 95% intervals. Not shipped in the wheel. No cost, weight or threshold in the library changed.
+
 ## [0.1.0] - 2026-08-08
 ### Added
 - G-4: instrumentation — canonical serialization (single hashed-bytes function,
