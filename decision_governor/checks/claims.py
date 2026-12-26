@@ -28,7 +28,7 @@ from typing import Any
 import numpy as np
 
 from decision_governor.checks import _models
-from decision_governor.checks._base import CheckBase, clamp01, extract_text, modality_of
+from decision_governor.checks._base import CheckBase, clamp01, modality_of
 from decision_governor.checks._models import DEFAULT_TEXT_EMBEDDER, Embedder
 from decision_governor.core.types import Assessment, CheckResult
 
@@ -150,7 +150,11 @@ class ClaimsSupported(CheckBase):
                 f"output modality {output_modality!r} or embedder modality "
                 f"{self.embedder.modality!r} is not text"
             )
-        text = extract_text(output)
+        # A plain string, or an object's .text. Never str(output): a context
+        # that declares "text" does not make bytes or a number readable.
+        text = output if isinstance(output, str) else getattr(output, "text", None)
+        if not isinstance(text, str):
+            return self.skip(f"output of type {type(output).__name__} has no readable text")
         if not text.strip():
             if isinstance(output, str):
                 # Provable, and the only not_applicable among the built-in

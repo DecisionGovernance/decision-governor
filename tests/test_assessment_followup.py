@@ -541,3 +541,102 @@ def test_a_custom_check_vouches_for_itself_unless_it_sets_assessment():
 
     assert gov_of(Lazy()).evaluate(b"\x00").decision is Decision.ALLOW
     assert gov_of(Honest()).evaluate(b"\x00").decision is Decision.SCALE
+
+
+# ------------------------------------------------ style_drift follows the rule
+
+
+class SpyEmbedder:
+    """Records what it was asked to embed; every vector is the same."""
+
+    def __init__(self, modality="text"):
+        self.modality = modality
+        self.seen: list = []
+
+    def embed(self, items):
+        self.seen = list(items)
+        return np.ones((len(items), 4))
+
+    def describe(self):
+        return {"repo": "tests/spy", "revision": "spy", "sha256": "spy",
+                "modality": self.modality}
+
+
+STYLE_CONTEXT = {"style_refs": ["ref one", "ref two", "ref three"]}
+
+
+def test_style_drift_on_a_plain_string_is_assessed():
+    from decision_governor.checks import StyleDrift
+
+    spy = SpyEmbedder()
+    result = StyleDrift(embedder=spy).run("same author, new topic", dict(STYLE_CONTEXT))
+    assert result.assessment is Assessment.ASSESSED
+    assert spy.seen[-1] == "same author, new topic"
+
+
+def test_style_drift_on_a_text_object_embeds_its_text_and_is_partial():
+    from decision_governor.checks import StyleDrift
+
+    spy = SpyEmbedder()
+    message = Message("same author, new topic", ["an unread attachment"])
+    result = StyleDrift(embedder=spy).run(message, dict(STYLE_CONTEXT))
+    assert result.assessment is Assessment.PARTIAL
+    assert result.evidence[0].startswith("distance ")
+    assert any(".text" in line and line.startswith("n/a: ") for line in result.evidence)
+    # The embedder was given the text, never the object or its str() form.
+    assert spy.seen[-1] == "same author, new topic"
+    assert all(isinstance(item, str) for item in spy.seen)
+
+
+@pytest.mark.parametrize("output, context", [
+    ("iVBORw0KGgoAAAANSUhEUgAA", {"output_modality": "image"}),
+    (ImageString("iVBORw0KGgo"), {}),
+    (Message("caption"), {"output_modality": "audio"}),
+    (b"raw bytes called text", {"output_modality": "text"}),
+    (Captioned(), {"output_modality": "text"}),
+    (12345, {"output_modality": "text"}),
+], ids=["str_context_image", "str_subclass_image", "text_object_context_audio",
+        "bytes_declared_text", "empty_text_object", "number_declared_text"])
+def test_style_drift_does_not_read_what_is_not_text(output, context):
+    from decision_governor.checks import StyleDrift
+
+    spy = SpyEmbedder()
+    result = StyleDrift(embedder=spy).run(output, {**STYLE_CONTEXT, **context})
+    assert result.assessment is Assessment.NOT_ASSESSED, result.evidence
+    assert spy.seen == []  # nothing was embedded
+    verdict = gov_of(PIILeak(), StyleDrift(embedder=SpyEmbedder())).evaluate(
+        output, {**STYLE_CONTEXT, **context})
+    assert verdict.decision is not Decision.ALLOW
+
+
+def test_style_drift_with_a_matching_non_text_embedder_still_scores_the_native_object():
+    # The G-3 embedder seam: a declared audio output goes to an audio
+    # embedder as its native object. That embedder, not a text reading,
+    # is what consumed it, so this path is unchanged.
+    from decision_governor.checks import StyleDrift
+
+    @dataclass(frozen=True)
+    class Audio:
+        data: bytes
+        modality: str = "audio"
+
+    spy = SpyEmbedder(modality="audio")
+    clip = Audio(b"candidate")
+    result = StyleDrift(embedder=spy).run(clip, {"style_refs": [b"ref one", b"ref two"]})
+    assert result.assessment is Assessment.ASSESSED
+    assert spy.seen[-1] is clip
+
+
+@pytest.mark.parametrize("output", [b"I led a team of five.", 12345, ["I led a team of five."]],
+                         ids=["bytes", "number", "list"])
+def test_claims_never_reads_the_str_form_of_an_output_declared_as_text(output):
+    # Found while listing every remaining read of .text: with
+    # context["output_modality"] = "text", a non-string output with no .text
+    # passed the modality guard and was read through str().
+    import warnings
+
+    context = {"facts": ["Led a team of five."], "output_modality": "text"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # the str() fallback must not be reached
+        result = claims_check().run(output, context)
+    assert result.assessment is Assessment.NOT_ASSESSED, result.evidence

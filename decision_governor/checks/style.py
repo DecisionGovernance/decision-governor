@@ -17,7 +17,7 @@ import numpy as np
 from decision_governor.checks import _models
 from decision_governor.checks._base import CheckBase, clamp01, modality_of
 from decision_governor.checks._models import DEFAULT_TEXT_EMBEDDER, Embedder
-from decision_governor.core.types import CheckResult
+from decision_governor.core.types import Assessment, CheckResult
 
 
 def _cosine_distance(a: np.ndarray, b: np.ndarray) -> float:
@@ -72,12 +72,35 @@ class StyleDrift(CheckBase):
                 f"output modality {output_modality!r} != embedder modality "
                 f"{self.embedder.modality!r}"
             )
+        # What goes to the embedder. A non-text embedder receives the
+        # declared output as its native object: that is the embedder seam.
+        # A TEXT embedder reads text, under the same rule as every other
+        # check (Amendment 3 follow-up): a plain string is read whole; an
+        # object is read through its .text only, which is a partial
+        # reading; anything else was not read. It is never handed an
+        # object to stringify.
+        item: Any = output
+        unread = ""
+        if self.embedder.modality == "text" and not isinstance(output, str):
+            text = getattr(output, "text", None)
+            kind = type(output).__name__
+            if not isinstance(text, str):
+                return self.skip(f"output of type {kind} has no readable text")
+            if not text.strip():
+                return self.skip(
+                    f"the .text of this {kind} is empty and its other fields were not read"
+                )
+            item = text
+            unread = (
+                f"only the .text attribute of this {kind} was compared; its other "
+                "fields were not read"
+            )
         refs = list(context.get("style_refs", ()))
         if not refs:
             return self.skip("no style references supplied")
         if len(refs) < 2:
             return self.skip("need at least 2 style_refs for a personal baseline")
-        vectors = self._embed(list(refs) + [output])
+        vectors = self._embed(list(refs) + [item])
         ref_vectors, out_vector = vectors[:-1], vectors[-1]
         centroid = ref_vectors.mean(axis=0)
 
@@ -93,13 +116,15 @@ class StyleDrift(CheckBase):
         d = _cosine_distance(out_vector, centroid)
         score = clamp01((d - base_mean) / (self.k_mad * spread))
         confidence = min(1.0, len(refs) / self.min_refs)
+        evidence = [
+            (f"distance {d:.2f} vs personal baseline "
+            f"{base_mean:.2f}±{mad:.2f} ({len(refs)} reference samples)")
+        ]
+        if unread:
+            evidence.append(f"n/a: {unread}")
         return CheckResult(
             score=score,
             confidence=confidence,
-            evidence=[
-                (
-                    f"distance {d:.2f} vs personal baseline "
-                    f"{base_mean:.2f}±{mad:.2f} ({len(refs)} reference samples)"
-                )
-            ],
+            evidence=evidence,
+            assessment=Assessment.PARTIAL if unread else Assessment.ASSESSED,
         )

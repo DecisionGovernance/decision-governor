@@ -164,6 +164,36 @@ that returns a clean result without looking still supports ALLOW.
 `extract_text()` now warns when it falls back to `str()`, because that
 fallback is not a reading of the object.
 
+**`style_drift` and `claims_supported` (added the same day).** `style_drift`
+now follows the same reading rule when its embedder is a text embedder: a
+plain string is assessed, an object is compared through its `.text` and
+returns `partial`, and anything else (including an output merely declared as
+text) is `not_assessed`. The embedder is handed the text, never the object.
+A declared non-text modality still returns `not_assessed`, as before. One
+path is deliberately unchanged: a non-text embedder still receives a matching
+declared output as its native object and scores it, because that is the
+embedder seam and no text reading is involved. Listing every remaining read
+of `.text` found one more case, now closed: `claims_supported` read the
+`str()` form of bytes or a number when the context declared the output as
+text. It returns `not_assessed`.
+
+What each remaining reader returns:
+
+- `read_output()` (used by `pii_leak`, `protected_attribute_leak`,
+  `output_domain` and the three HTML checks): string, assessed; structure
+  walked completely, assessed; `.text` object, partial; everything else,
+  not_assessed.
+- `claims_supported` and `style_drift` (text embedder): string, assessed;
+  `.text` object, partial; everything else, not_assessed.
+- `extract_text()`: a public helper, no longer used by any built-in check. It
+  returns text and warns on its `str()` fallback; it sets no assessment.
+- The adversarial example gate's keyword guard uses `extract_text()` and
+  returns the default, assessed, for any input. It only receives corpus
+  strings.
+- `LLMJudgeCheck` formats `str(output)` into its prompt and returns the
+  default, assessed. It is a learned check, so it cannot support ALLOW, but
+  it does not flag an object it only saw as a string. Left for step 4.
+
 **Tests changed by the follow-up**, each because it asserted behaviour the
 follow-up removed:
 
