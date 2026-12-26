@@ -42,6 +42,53 @@ def has_unassessed(checks: Sequence[Mapping[str, Any]]) -> bool:
     return any(c.get("assessment") in UNASSESSED for c in checks)
 
 
+def floor_from_stored(
+    checks: Sequence[Mapping[str, Any]], with_assessment: bool
+) -> tuple[str, str]:
+    """(floor, composed) from the STORED per-check decisions.
+
+    Used when the per-check decisions cannot be re-judged (costs redacted,
+    a policy this verifier does not know). `composed` is the composition
+    of the stored decisions; `floor` adds the assessment rule. Nothing the
+    verifier cannot see (an aggregate) can make a verdict more permissive
+    than the floor: an aggregate only tightens. So a stored verdict below
+    the floor is wrong whatever the policy was, and a verdict at or above
+    it is consistent, which is weaker than recomputed.
+    """
+    view = [
+        {
+            "decision": c["decision"],
+            "deterministic": c["deterministic"],
+            "assessment": c.get("assessment"),
+        }
+        for c in checks
+    ]
+    composed = compose(view, with_assessment)
+    floor = composed
+    if with_assessment and composed == "allow" and has_unassessed(checks):
+        floor = "scale"
+    return floor, composed
+
+
+def decided_by_allowed(
+    stored: str, floor: str, composed: str, has_det: bool, unassessed: bool,
+) -> tuple[str, ...]:
+    """The decided_by values a stored verdict at or above the floor may
+    carry, from the engine's order (ceiling > aggregate > per_check, then
+    the assessment clause), without knowing what the aggregate said."""
+    if stored == "allow":
+        return ("per_check",)
+    if not has_det and stored == "scale":
+        return ("ceiling",)
+    if SEVERITY[stored] > SEVERITY[floor]:
+        return ("aggregate",)  # stricter than every check: only an aggregate does that
+    if unassessed and composed == "allow":
+        # The clause turned an ALLOW into this SCALE, unless an aggregate
+        # had already said SCALE.
+        return ("aggregate", "not_assessed")
+    return ("aggregate", "per_check")
+
+
 def worst(decisions: Sequence[str], default: str) -> str:
     if not decisions:
         return default
@@ -175,6 +222,7 @@ def recompute_record(
     items_all: list[tuple[float, float]] = []
     items_det: list[tuple[float, float]] = []
     judgeable = True
+    reason = ""
     for check in checks:
         p = effective_p(check)
         if policy == "ThresholdPolicy":
@@ -185,6 +233,7 @@ def recompute_record(
             c_err = cost_for(check["name"], config)
             if c_err is None:
                 judgeable = False
+                reason = "no cost is mapped for one of the checks"
                 continue
             decision, is_barred = judge_cvar(p, c_err, config)
             per_check[check["name"]] = decision
@@ -195,6 +244,12 @@ def recompute_record(
                 items_det.append((p, c_err))
         else:
             judgeable = False
+            if policy != "CVaRPolicy":
+                reason = f"policy {policy!r} is not one this verifier can re-judge"
+            elif config.get("costs_redacted"):
+                reason = "costs redacted"
+            else:
+                reason = "the record holds no cost values"
 
     with_assessment = has_assessment_data(record)
     composed_view = [
@@ -241,7 +296,24 @@ def recompute_record(
         final = "scale"
         decided_by = "not_assessed"
 
+    # What can still be said when the verdict was not fully recomputed.
+    floor, composed_stored = floor_from_stored(checks, with_assessment)
+    stored_decision = record.get("decision")
+    allowed: tuple[str, ...] | None = None
+    if stored_decision in SEVERITY and SEVERITY[stored_decision] >= SEVERITY[floor]:
+        allowed = decided_by_allowed(
+            stored_decision, floor, composed_stored, has_det,
+            with_assessment and has_unassessed(checks),
+        )
+
     return {
+        # "full": every stored verdict field was recomputed. "floor": only
+        # the floor and decided_by consistency could be checked; `reason`
+        # says why.
+        "coverage": "full" if judgeable else "floor",
+        "reason": "" if judgeable else reason,
+        "floor": floor,
+        "decided_by_allowed": allowed,
         "per_check": per_check if judgeable or per_check else None,
         "decision": final if (judgeable or policy == "ThresholdPolicy") else None,
         "decided_by": decided_by if (judgeable or policy == "ThresholdPolicy") else None,

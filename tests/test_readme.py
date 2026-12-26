@@ -140,3 +140,34 @@ def test_fact_source_passed_positionally_is_not_visible_to_facts():
 
     with pytest.raises(KeyError):
         summarize("passed positionally")
+
+
+def test_audit_round_trip_block_is_the_real_cli_output(tmp_path, capsys):
+    """The README's audit console block, line for line, against a real
+    export and verify. Only the record count and the folder differ."""
+    import re
+
+    from decision_governor import Governor
+    from decision_governor.checks import register_default_checks
+    from decision_governor.instrumentation import SQLiteSink
+    from decision_governor.instrumentation.cli import main as cli_main
+
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    block = readme.split("## The audit round-trip")[1].split("```console\n")[1].split("```")[0]
+    shown = block.strip().splitlines()
+    assert shown[0] == "$ governor audit export --db decisions.db -o q3_bundle"
+    assert shown[2] == "$ governor audit verify q3_bundle"
+
+    db = tmp_path / "decisions.db"
+    gov = Governor(log=SQLiteSink(db), deployment="readme")
+    register_default_checks(gov)
+    for index in range(3):
+        gov.evaluate(f"A clean synthetic sentence, number {index}.", {"gate": "g"})
+    out = tmp_path / "q3_bundle"
+    assert cli_main(["audit", "export", "--db", str(db), "-o", str(out)]) == 0
+    exported = capsys.readouterr().out.strip().splitlines()
+    assert cli_main(["audit", "verify", str(out)]) == 0
+    verified = capsys.readouterr().out.strip().splitlines()
+
+    assert [line.replace(str(out), "q3_bundle") for line in exported] == [shown[1]]
+    assert [re.sub(r"\b3\b", "1847", line) for line in verified] == shown[3:]

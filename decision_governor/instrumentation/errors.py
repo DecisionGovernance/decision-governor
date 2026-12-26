@@ -24,6 +24,10 @@ class LogWriteError(GovernorError):
         self.cause = cause
 
 
+class ExportRefused(GovernorError):
+    """An audit export was not written, and nothing on disk was changed."""
+
+
 class UnknownRecord(GovernorError):
     def __init__(self, record_id: str) -> None:
         super().__init__(

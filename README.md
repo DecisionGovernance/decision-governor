@@ -161,18 +161,28 @@ Most guardrails return a score and leave the decision to you. Decision Governor 
 | **Gate-level joint pricing** | Prices all checks *together* (exact 2ᵏ enumeration ≤12 checks; conservative comonotonic bound beyond) | Two individually-tolerable risks can be jointly intolerable. Risks can't hide by being individually small |
 | **Bühlmann–Straub credibility** | Failure rates learned from history, shrunk toward the collective by evidence weight — factors (Z, n, k) always exposed | Zero failures in two trials is not a zero failure rate. Shrinkage strength is *derived from the data's variance*, not hand-picked — and the feed is tighten-biased: history may make the Governor stricter, never laxer |
 | **The decision record** | Every verdict logged with scores, costs, credibility factors, model pins, context digest | So that the next row is possible → |
-| **`governor audit verify`** | A stranger recomputes every deterministic verdict from the exported bundle alone | Auditability as a *property*, not an adjective |
+| **`governor audit verify`** | A stranger recomputes the verdicts from the exported bundle alone, and is told when that was not possible: the result is `PASS`, `INCOMPLETE` or `FAIL` | Auditability as a *property*, not an adjective |
 
 ## The audit round-trip
 
 ```console
-$ governor audit export --db decisions.db -o q3_bundle/
-$ governor audit verify q3_bundle/
-  1,847 records · 1,847 deterministic verdicts recomputed · 0 mismatches
-  model pins verified · config digest matches · PASS
+$ governor audit export --db decisions.db -o q3_bundle
+bundle written to q3_bundle (schema 1.1)
+$ governor audit verify q3_bundle
+1847 records · 1847 deterministic verdicts recomputed · 0 mismatches
+pins: pii_leak, protected_attribute_leak
+config digest matches
+hashes are not signatures: they show the files are unchanged since they were sealed, not who sealed them
+PASS
 ```
 
-The bundle is self-contained — records, schema, model pins, policy config, and a hash manifest whose own recipe is printed inside it. Verification re-derives verdicts from the recorded parameters with independent code (a verifier that imports the engine would share the engine's bugs). Flip one stored decision and verification fails, naming the record. Don't trust the paper — recompute it.
+The bundle is self-contained: records, schema, model pins, policy config, and a hash manifest whose own recipe is printed inside it. Verification re-derives verdicts from the recorded parameters with independent code (a verifier that imports the engine would share the engine's bugs). Flip one stored decision and verification fails, naming the record.
+
+**Three outcomes, and three exit codes.** `PASS` (exit 0) means every verdict in the bundle was recomputed and matched. `FAIL` (exit 1) means a problem or a mismatch. `INCOMPLETE` (exit 3) means nothing wrong was found but at least one verdict was not fully recomputed, or the bundle holds no records; the last line gives the count and the reason. A verdict cannot be fully recomputed when the costs were redacted from the bundle or the policy is a class of your own. For those, verify still checks what the stored fields allow: the verdict may not be more permissive than the stored per-check decisions and the assessment rule allow, and `decided_by` must be consistent with them.
+
+**What a bundle proves.** The hashes are plain SHA-256 digests stored in the bundle, not signatures. Anyone who can edit a bundle can re-seal it. So the hashes show that the files were not changed by accident or in part, and nothing about who wrote them. What a re-sealed bundle still has to survive is the recompute, and that is as strong as the bundle is complete. On a `PASS` bundle, a changed verdict, score or assessment is caught unless the other stored fields are changed to agree with it. On an `INCOMPLETE` bundle, two changes are *not* detected as tampering: a verdict loosened where only the aggregate made it strict, and per-check decisions rewritten to match a loosened verdict. If you need to know who produced a bundle, sign it or keep its `bundle_sha256` somewhere the producer cannot write.
+
+**Export does not overwrite.** `governor audit export` refuses a folder that is not empty. With `--replace` it replaces an earlier export: the new one is built beside it, read back, and only then swapped in, and files the tool did not write are never deleted (their presence is a refusal). A log that spans record schema versions exports as one bundle per version with one index, `bundles.json`; verify fails if a listed bundle is missing or a bundle is there that the index does not list.
 
 ## It governs decisions, not documents
 

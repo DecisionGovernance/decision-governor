@@ -344,9 +344,31 @@ ALLOW:
   asserts no ALLOW beside an assessed deterministic check.
 
 **Still open:** the three items listed under "Still open from that review"
-above. The LLM judge still formats `str(output)` into its prompt, so a very
+above. (All three were closed the same day; see "Audit verify" below.) The LLM judge still formats `str(output)` into its prompt, so a very
 large structure handed to the judge is slow to format. The adversarial
 example gate's keyword guard is unchanged.
+
+### Audit verify, December 26, 2026
+
+Not an amendment: no frozen contract and no record schema changes. It is
+recorded here because it closes the items this page listed as still open,
+and in `docs/G4-checklist.md` because it changes a G-4 acceptance line.
+
+- Verify has three outcomes: PASS, INCOMPLETE and FAIL (exit codes 0, 3
+  and 1). INCOMPLETE means at least one verdict was not fully recomputed,
+  or there were no records. It replaces a PASS that was printed for bundles
+  with redacted costs or a custom policy, none of whose verdicts had been
+  recomputed.
+- The unassessed clause is now checked for every schema 1.1 record whatever
+  its policy, together with a floor from the stored per-check decisions and
+  the consistency of `decided_by`. `instrumentation/_recompute.py` does this
+  in its own code and still imports nothing from the engine or the policy.
+- Export refuses a folder that holds an export unless told to replace it,
+  never deletes a file it did not write, and writes one index,
+  `bundles.json`, for a multi-bundle export. Verify fails on a missing,
+  unlisted or mismatched bundle, and on bundle folders with no index.
+- A multi-bundle export written before this change has no index and must
+  be exported again.
 
 ### Not in this amendment
 
@@ -370,8 +392,17 @@ example gate's keyword guard is unchanged.
   detected, exactly as a consistent change to a score and its verdict is not
   detected today. A change to the assessment alone, or to the verdict alone,
   is caught and names the record.
-- With costs redacted, or under a custom policy class, verify still recomputes
-  nothing. That gap predates this amendment and is not closed here.
+- With costs redacted, or under a custom policy class, verify cannot
+  recompute the verdicts. Since the audit verify change below it says
+  INCOMPLETE for such a bundle, never PASS, and checks the floor and
+  `decided_by`. Two changes to such a bundle are not detected as tampering:
+  a verdict loosened where only the aggregate made it strict, and per-check
+  decisions rewritten to match a loosened verdict.
+- The hashes are not signatures. A re-sealed bundle proves that its stored
+  fields are consistent with the decision rules, as far as they can be
+  re-run, and nothing about who wrote it.
+- `--redact-costs` removes cost values from `config.json` only; the records
+  still carry them. Found during the audit verify change and not fixed.
 
 ### Migration note
 

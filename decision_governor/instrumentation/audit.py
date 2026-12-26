@@ -6,10 +6,20 @@ over the CANONICAL SERIALIZATION of the file-hash mapping — never over
 concatenated file bytes — and the manifest states the recipe in-band
 ("bundle_hash_recipe") so an independent implementer can verify without
 reading this source. "Check our math", not "trust our tool".
+
+What the hashes are, and are not. They are plain SHA-256 digests kept in
+the bundle itself, not signatures: anyone who can edit a bundle can
+re-seal it. They show that the files are the ones the manifest lists and
+were not changed by accident or in part. They prove nothing about who
+wrote the bundle. What verify adds is the recompute: a re-sealed bundle
+still has to be consistent with the decision rules, as far as its stored
+fields allow those rules to be re-run. Where they do not (costs redacted,
+a policy the verifier does not know), verify says INCOMPLETE, never PASS.
 """
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -17,6 +27,7 @@ from typing import Any
 from decision_governor import __version__
 from decision_governor.instrumentation import _recompute
 from decision_governor.instrumentation.canonical import canonical_bytes, sha256_hex
+from decision_governor.instrumentation.errors import ExportRefused
 from decision_governor.instrumentation.records import now_iso
 from decision_governor.instrumentation.schema import (
     SCHEMA_VERSION,
@@ -27,10 +38,102 @@ from decision_governor.instrumentation.sinks import Sink
 
 BUNDLE_HASH_RECIPE = "sha256(canonical_bytes(files))"
 _BUNDLE_FILES = ("records.jsonl", "schema.json", "pins.json", "config.json")
+_MANIFEST = "manifest.json"
+# The one index of a multi-bundle export: every bundle folder, its schema
+# version, record count and bundle hash.
+INDEX_NAME = "bundles.json"
+INDEX_VERSION = 1
+_BUNDLE_DIR_PREFIX = "schema-"
+# Every file name an export writes. Nothing else is ever deleted.
+_OWN_FILES = frozenset({*_BUNDLE_FILES, _MANIFEST})
+HASHES_NOTE = (
+    "hashes are not signatures: they show the files are unchanged since they "
+    "were sealed, not who sealed them"
+)
 
 
 def bundle_dir_name(version: str) -> str:
-    return f"schema-{version}"
+    return f"{_BUNDLE_DIR_PREFIX}{version}"
+
+
+def _looks_like_bundle_folder(path: Path) -> bool:
+    """A folder an export would write, or one holding bundle files."""
+    if not path.is_dir():
+        return False
+    if path.name.startswith(_BUNDLE_DIR_PREFIX):
+        return True
+    return any((path / name).exists() for name in (*_OWN_FILES, INDEX_NAME))
+
+
+def _existing_export(out: Path) -> tuple[list[Path], list[str]]:
+    """(files an earlier export wrote, everything else) inside `out`.
+
+    "Wrote" is decided by name and place only: the bundle files and the
+    index at the top level, and the bundle files inside a schema-<v>
+    folder. Anything else is somebody else's and is never deleted.
+    """
+    ours: list[Path] = []
+    foreign: list[str] = []
+    for child in sorted(out.iterdir()):
+        if child.is_file() and (child.name in _OWN_FILES or child.name == INDEX_NAME):
+            ours.append(child)
+        elif child.is_dir() and child.name.startswith(_BUNDLE_DIR_PREFIX):
+            for inner in sorted(child.iterdir()):
+                if inner.is_file() and inner.name in _OWN_FILES:
+                    ours.append(inner)
+                else:
+                    foreign.append(f"{child.name}/{inner.name}")
+        else:
+            foreign.append(child.name)
+    return ours, foreign
+
+
+def _remove_export(folder: Path, files: Iterable[Path]) -> None:
+    """Delete exactly `files`, then any folder that became empty."""
+    parents = set()
+    for path in files:
+        parents.add(path.parent)
+        path.unlink(missing_ok=True)
+    for parent in sorted(parents, key=lambda item: len(item.parts), reverse=True):
+        try:
+            parent.rmdir()
+        except OSError:
+            pass  # not empty: something else is in it, leave it
+    if folder.exists():
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
+
+
+def _write_export(
+    grouped: Mapping[str, list[dict[str, Any]]], out: Path, redact_costs: bool
+) -> dict[str, Path]:
+    """Write every bundle under `out`, and the index when there are several."""
+    if len(grouped) == 1:
+        ((version, records),) = grouped.items()
+        return {version: _write_bundle(records, out, version, redact_costs)}
+    written = {
+        version: _write_bundle(records, out / bundle_dir_name(version), version, redact_costs)
+        for version, records in sorted(grouped.items())
+    }
+    entries = []
+    for version, path in written.items():
+        manifest = json.loads((path / _MANIFEST).read_text(encoding="utf-8"))
+        entries.append({
+            "path": path.name,
+            "schema_version": version,
+            "record_count": manifest["record_count"],
+            "bundle_sha256": manifest["bundle_sha256"],
+        })
+    index = {
+        "index_version": INDEX_VERSION,
+        "tool_version": __version__,
+        "exported_at": now_iso(),
+        "bundles": entries,
+    }
+    (out / INDEX_NAME).write_bytes(canonical_bytes(index))
+    return written
 
 
 def export_all(
@@ -39,6 +142,7 @@ def export_all(
     from_ts: str | None = None,
     to_ts: str | None = None,
     redact_costs: bool = False,
+    replace: bool = False,
 ) -> dict[str, Path]:
     """Write one audit bundle per record schema version: {version: path}.
 
@@ -46,9 +150,37 @@ def export_all(
     its records were decided under. A log holding one version (the usual
     case) yields one bundle at `out_dir` itself. A log that spans versions
     (a deployment upgraded mid-log) yields `out_dir/schema-<version>/` for
-    each, so an existing log always stays exportable.
+    each, listed in one index, `out_dir/bundles.json`.
+
+    `out_dir` must be missing or empty. A folder that already holds an
+    export is refused unless `replace=True`, and a folder holding anything
+    this tool did not write is always refused: export never deletes a file
+    it did not create, and never leaves an old bundle beside a new one.
+
+    The export is built in a temporary folder beside `out_dir`, read back
+    with verify, and only then moved into place. If anything fails before
+    that, `out_dir` is exactly as it was. Raises ExportRefused when it
+    declines to write.
     """
     out = Path(out_dir)
+    ours: list[Path] = []
+    if out.exists():
+        if not out.is_dir():
+            raise ExportRefused(f"{out} exists and is not a folder. Nothing was written.")
+        ours, foreign = _existing_export(out)
+        if foreign:
+            raise ExportRefused(
+                f"{out} holds files this tool did not write: {', '.join(foreign)}. "
+                "Export never deletes them. Nothing was written: choose a new or "
+                "empty folder."
+            )
+        if ours and not replace:
+            raise ExportRefused(
+                f"{out} already holds an export. Nothing was written: choose a new "
+                "or empty folder, or pass replace=True (--replace on the command "
+                "line) to replace it."
+            )
+
     grouped: dict[str, list[dict[str, Any]]] = {}
     for record in sink.query(from_ts=from_ts, to_ts=to_ts):
         declared = record.get("schema_version")
@@ -58,13 +190,46 @@ def export_all(
         grouped.setdefault(version, []).append(record)
     if not grouped:
         grouped[SCHEMA_VERSION] = []
-    if len(grouped) == 1:
-        ((version, records),) = grouped.items()
-        return {version: _write_bundle(records, out, version, redact_costs)}
-    return {
-        version: _write_bundle(records, out / bundle_dir_name(version), version, redact_costs)
-        for version, records in sorted(grouped.items())
-    }
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    token = uuid.uuid4().hex[:8]
+    stage = out.parent / f".{out.name}.export-{token}.tmp"
+    backup = out.parent / f".{out.name}.replaced-{token}.tmp"
+    try:
+        staged = _write_export(grouped, stage, redact_costs)
+        # Read it back before it replaces anything. INCOMPLETE is a fair
+        # result for a redacted or empty export; FAIL means it is broken.
+        broken = [
+            problem
+            for result in verify_all(stage).values() if result.status == "FAIL"
+            for problem in (*result.problems, *(m["record_id"] for m in result.mismatches))
+        ]
+        if broken:
+            raise ExportRefused(
+                "the new export did not read back cleanly, so it was discarded and "
+                f"{out} was left as it was: " + "; ".join(str(item) for item in broken[:5])
+            )
+        moved_aside = False
+        if out.exists():
+            if ours:
+                out.rename(backup)
+                moved_aside = True
+            else:
+                out.rmdir()  # empty, checked above
+        try:
+            stage.rename(out)
+        except BaseException:
+            if moved_aside:
+                backup.rename(out)
+            raise
+    except BaseException:
+        if stage.exists():
+            # Everything in the staging folder was written by this call.
+            _remove_export(stage, [p for p in stage.rglob("*") if p.is_file()])
+        raise
+    if ours:
+        _remove_export(backup, [backup / path.relative_to(out) for path in ours])
+    return {version: out / path.relative_to(stage) for version, path in staged.items()}
 
 
 def export(
@@ -73,14 +238,18 @@ def export(
     from_ts: str | None = None,
     to_ts: str | None = None,
     redact_costs: bool = False,
+    replace: bool = False,
 ) -> Path:
     """Write the audit bundle(s) and return `out_dir`.
 
     With one schema version in the log, `out_dir` IS the bundle. With
-    several, it holds one bundle per version (see export_all, which
-    returns each path).
+    several, it holds one bundle per version and an index (see
+    export_all, which returns each path and states when it refuses).
     """
-    export_all(sink, out_dir, from_ts=from_ts, to_ts=to_ts, redact_costs=redact_costs)
+    export_all(
+        sink, out_dir, from_ts=from_ts, to_ts=to_ts, redact_costs=redact_costs,
+        replace=replace,
+    )
     return Path(out_dir)
 
 
@@ -174,7 +343,18 @@ def _record_config(
 
 
 class VerifyResult:
-    def __init__(self) -> None:
+    """The outcome of verifying one bundle, or the index of several.
+
+    status is one of:
+      PASS        every verdict was fully recomputed and matched
+      INCOMPLETE  nothing wrong was found, but at least one verdict was not
+                  fully recomputed, or there were no records to verify
+      FAIL        a problem or a mismatch
+    `passed` is True for PASS only.
+    """
+
+    def __init__(self, kind: str = "bundle") -> None:
+        self.kind = kind  # "bundle", or "index" for a multi-bundle folder
         self.record_count = 0
         self.recomputed = 0
         self.mismatches: list[dict[str, Any]] = []
@@ -183,13 +363,51 @@ class VerifyResult:
         self.config_digest_ok = False
         self.notes: list[str] = []
         self.schema_version: str | None = None
+        # reason -> how many verdicts were not fully recomputed for it
+        self.incomplete: dict[str, int] = {}
+        # files in the folder that are not part of the bundle (not a failure)
+        self.extras: list[str] = []
+        self.listed: int | None = None  # index only: bundles in the index
+        self._reached_recompute = False
+
+    @property
+    def status(self) -> str:
+        if self.mismatches or self.problems:
+            return "FAIL"
+        if self.kind == "index":
+            return "PASS"
+        if self.incomplete or self.record_count == 0:
+            return "INCOMPLETE"
+        return "PASS"
 
     @property
     def passed(self) -> bool:
-        return not self.mismatches and not self.problems
+        return self.status == "PASS"
+
+    def _last_line(self) -> str:
+        status = self.status
+        if status != "INCOMPLETE":
+            return status
+        if self.record_count == 0:
+            return "INCOMPLETE: no records to verify"
+        total = sum(self.incomplete.values())
+        reasons = "; ".join(
+            f"{count} {reason}" for reason, count in sorted(self.incomplete.items())
+        )
+        return (
+            f"INCOMPLETE: {total} of {self.record_count} verdicts not fully "
+            f"recomputed ({reasons})"
+        )
 
     @property
     def report(self) -> str:
+        if self.kind == "index":
+            lines = [f"index {INDEX_NAME}: {self.listed or 0} bundles listed"]
+            lines.extend(self.notes)
+            lines.extend(f"not part of the bundle: {name}" for name in self.extras)
+            lines.extend(f"PROBLEM: {problem}" for problem in self.problems)
+            lines.append("FAIL" if self.problems else "index ok")
+            return "\n".join(lines)
         lines = [
             (
                 f"{self.record_count} records · {self.recomputed} deterministic "
@@ -207,6 +425,8 @@ class VerifyResult:
             else "CONFIG DIGEST MISMATCH"
         )
         lines.extend(self.notes)
+        lines.append(HASHES_NOTE)
+        lines.extend(f"not part of the bundle: {name}" for name in self.extras)
         for problem in self.problems:
             lines.append(f"PROBLEM: {problem}")
         for mismatch in self.mismatches:
@@ -217,13 +437,14 @@ class VerifyResult:
                     for field, (stored, recomputed) in mismatch["fields"].items()
                 )
             )
-        lines.append("PASS" if self.passed else "FAIL")
+        lines.append(self._last_line())
         return "\n".join(lines)
 
 
 def verify(bundle_dir: str | Path) -> VerifyResult:
-    """Four passes: hashes, schema, recompute, report. Exit-0 iff PASS
-    is the CLI's job; this returns the structured result."""
+    """Four passes: hashes, schema, recompute, report. The exit code is
+    the CLI's job (0 PASS, 3 INCOMPLETE, 1 FAIL); this returns the
+    structured result, whose `status` is one of those three words."""
     bundle = Path(bundle_dir)
     result = VerifyResult()
 
@@ -252,6 +473,25 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
             "manifest.json is not a JSON object — not an audit bundle"
         )
         return result
+    # What else is in the folder. Another bundle, or an index, beside this
+    # one is a failure: it is how a stale export hides, and this bundle's
+    # manifest does not list it. Any other file (a note, desktop.ini) is
+    # named and does not fail the bundle.
+    for child in sorted(bundle.iterdir()):
+        if child.name in _OWN_FILES and child.is_file():
+            continue
+        if child.name == INDEX_NAME:
+            result.problems.append(
+                f"index file {INDEX_NAME} sits beside this bundle and is not listed "
+                "in its manifest: a single bundle has no index"
+            )
+        elif _looks_like_bundle_folder(child):
+            result.problems.append(
+                f"bundle folder {child.name!r} sits inside this bundle and is not "
+                "listed in its manifest"
+            )
+        else:
+            result.extras.append(child.name)
     stored_files = manifest.get("files", {})
     if not isinstance(stored_files, dict):
         result.problems.append("manifest.json 'files' is not a JSON object")
@@ -423,20 +663,37 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
             "verified under the 1.0 rules, which do not include the "
             "unassessed-blocks-ALLOW clause"
         )
-    if bundle_config.get("costs_redacted"):
-        result.notes.append(
-            "costs redacted: economic recompute skipped, composition verified"
-        )
     model_backed = 0
+    model_backed_unverified = 0
     for record in records:
         derived = _recompute.recompute_record(
             record, _record_config(record, bundle_config)
         )
-        model_backed += sum(
-            1 for check in record["checks"] if not check["deterministic"]
-        )
-        if not derived["judgeable"] and derived["decision"] is None:
-            continue  # redacted or foreign policy: composition-only below
+        learned = sum(1 for check in record["checks"] if not check["deterministic"])
+        if derived["coverage"] != "full":
+            # Costs redacted, or a policy this verifier cannot re-judge. The
+            # verdict is NOT recomputed. What the stored fields still allow
+            # is checked: the verdict may not be more permissive than the
+            # composition of the stored per-check decisions under the
+            # assessment rule, and decided_by must fit the two.
+            reason = derived["reason"] or "the per-check decisions could not be re-judged"
+            result.incomplete[reason] = result.incomplete.get(reason, 0) + 1
+            model_backed_unverified += learned
+            floor = derived["floor"]
+            allowed = derived["decided_by_allowed"]
+            partial_fields: dict[str, tuple[Any, Any]] = {}
+            if allowed is None:
+                partial_fields["decision"] = (record["decision"], f"{floor} or stricter")
+            elif record["decided_by"] not in allowed:
+                partial_fields["decided_by"] = (
+                    record["decided_by"], "one of: " + ", ".join(allowed)
+                )
+            if partial_fields:
+                result.mismatches.append(
+                    {"record_id": record["record_id"], "fields": partial_fields}
+                )
+            continue
+        model_backed += learned
         result.recomputed += 1
         fields: dict[str, tuple[Any, Any]] = {}
         if derived["decision"] is not None and derived["decision"] != record["decision"]:
@@ -476,23 +733,129 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
     if model_backed:
         result.notes.append(
             f"{model_backed} model-backed check results re-verified from stored "
-            "CheckResults — the models are not in the bundle"
+            "CheckResults — the models are not in the bundle and are not re-run"
+        )
+    if model_backed_unverified:
+        result.notes.append(
+            f"{model_backed_unverified} model-backed check results belong to verdicts "
+            "that were not fully recomputed and were not re-verified"
+        )
+    if result.incomplete:
+        result.notes.append(
+            "not fully recomputed means: the per-check decisions and any aggregate "
+            "were not re-judged. Checked instead: the stored verdict is no more "
+            "permissive than the stored per-check decisions and the assessment rule "
+            "allow, and decided_by is consistent with them"
         )
 
     # Pass 4 — the report string is assembled by VerifyResult.report.
     return result
 
 
+def _verify_index(root: Path) -> dict[str, VerifyResult]:
+    """Verify a multi-bundle folder against its index. The index result
+    comes first; it carries everything wrong with the folder as a whole."""
+    index_result = VerifyResult(kind="index")
+    results: dict[str, VerifyResult] = {str(root): index_result}
+    entries: list[dict[str, Any]] = []
+    try:
+        index = json.loads((root / INDEX_NAME).read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        index_result.problems.append(f"{INDEX_NAME} is not valid JSON ({exc})")
+        index = None
+    if index is not None:
+        listed = index.get("bundles") if isinstance(index, dict) else None
+        if not isinstance(listed, list):
+            index_result.problems.append(f"{INDEX_NAME} holds no list of bundles")
+        else:
+            for entry in listed:
+                name = entry.get("path") if isinstance(entry, dict) else None
+                # A bundle is a folder directly under the index: a plain
+                # name, never a path that could point somewhere else.
+                if (
+                    not isinstance(name, str) or not name or name in (".", "..")
+                    or any(sep in name for sep in ("/", "\\"))
+                ):
+                    index_result.problems.append(
+                        f"{INDEX_NAME} lists a bundle with an unusable path: {name!r}"
+                    )
+                elif any(name == seen["path"] for seen in entries):
+                    index_result.problems.append(f"{INDEX_NAME} lists bundle {name} twice")
+                else:
+                    entries.append(entry)
+    index_result.listed = len(entries)
+    listed_names = {entry["path"] for entry in entries}
+
+    for entry in entries:
+        name = entry["path"]
+        child = root / name
+        if not child.is_dir():
+            index_result.problems.append(
+                f"bundle {name} is listed in {INDEX_NAME} and is missing"
+            )
+            continue
+        results[str(child)] = verify(child)
+        try:
+            manifest = json.loads((child / _MANIFEST).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            manifest = None
+        if not isinstance(manifest, dict):
+            index_result.problems.append(
+                f"bundle {name} is listed in {INDEX_NAME} and has no readable {_MANIFEST}"
+            )
+            continue
+        for field in ("bundle_sha256", "record_count"):
+            if manifest.get(field) != entry.get(field):
+                index_result.problems.append(
+                    f"bundle {name} does not match {INDEX_NAME}: {field} is "
+                    f"{manifest.get(field)!r}, the index says {entry.get(field)!r}"
+                )
+
+    for child in sorted(root.iterdir()):
+        if child.name == INDEX_NAME or child.name in listed_names:
+            continue
+        if child.is_file() and child.name in _OWN_FILES:
+            index_result.problems.append(
+                f"bundle file {child.name} at the top level is not listed in "
+                f"{INDEX_NAME} (an older single-bundle export left beside the new one?)"
+            )
+        elif _looks_like_bundle_folder(child):
+            index_result.problems.append(
+                f"bundle folder {child.name} is not listed in {INDEX_NAME}"
+            )
+        else:
+            index_result.extras.append(child.name)
+    return results
+
+
 def verify_all(path: str | Path) -> dict[str, VerifyResult]:
-    """Verify a bundle, or every per-version bundle under a directory
-    written by export_all: {bundle path: result}."""
+    """Verify a bundle, or a multi-bundle export: {path: result}.
+
+    A folder with `bundles.json` is a multi-bundle export. Its first
+    result is the index's own: it fails if a listed bundle is missing or
+    does not match, or if a bundle folder or bundle file is there that the
+    index does not list. A folder that holds bundle folders and no index
+    fails, because nothing then says how many bundles there should be.
+    """
     root = Path(path)
-    if (root / "manifest.json").exists() or not root.is_dir():
+    if not root.is_dir():
         return {str(root): verify(root)}
-    nested = sorted(
-        child for child in root.iterdir()
-        if child.is_dir() and (child / "manifest.json").exists()
+    if (root / INDEX_NAME).is_file():
+        # The index decides. Bundle files at the top level beside it (an
+        # older single-bundle export) are reported as not listed.
+        return _verify_index(root)
+    if (root / _MANIFEST).exists():
+        return {str(root): verify(root)}
+    folders = [child for child in sorted(root.iterdir()) if _looks_like_bundle_folder(child)]
+    if not folders:
+        return {str(root): verify(root)}
+    missing = VerifyResult(kind="index")
+    missing.problems.append(
+        f"{INDEX_NAME} is missing: this folder holds bundle folders "
+        f"({', '.join(child.name for child in folders)}) and no index, so nothing "
+        "says how many bundles it should hold"
     )
-    if not nested:
-        return {str(root): verify(root)}
-    return {str(child): verify(child) for child in nested}
+    results = {str(root): missing}
+    for child in folders:
+        results[str(child)] = verify(child)
+    return results

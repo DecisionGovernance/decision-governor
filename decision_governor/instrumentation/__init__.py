@@ -21,7 +21,11 @@ from decision_governor.instrumentation.canonical import (
     digestible_view,
     sha256_hex,
 )
-from decision_governor.instrumentation.errors import LogWriteError, UnknownRecord
+from decision_governor.instrumentation.errors import (
+    ExportRefused,
+    LogWriteError,
+    UnknownRecord,
+)
 from decision_governor.instrumentation.monitors import (
     CallbackSink,
     MonitorReport,
@@ -49,6 +53,7 @@ __all__ = [
     "SCHEMAS",
     "SCHEMA_VERSION",
     "CallbackSink",
+    "ExportRefused",
     "IBNREstimate",
     "JsonlSink",
     "LogWriteError",
