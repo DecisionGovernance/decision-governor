@@ -335,6 +335,8 @@ SCENARIOS: dict[str, Scenario] = {
         case["output"], _facts_context(case)),
     "clean_pii_beside_unassessed_claims": lambda case, b: (
         [PIILeak(), _claims_check(b)], case["output"], _facts_context(case)),
+    "clean_pii_beside_claims_no_facts": lambda case, b: (
+        [PIILeak(), _claims_check(b)], case["output"], _facts_context(case)),
     "deterministic_zero_confidence": lambda case, b: (
         [_FixedCheck("bench_zero_confidence", True,
                      case["params"]["score"], case["params"]["confidence"])],
@@ -425,6 +427,23 @@ def run_benchmark(root: Path, backends: Backends) -> Results:
         pins={name: _models.describe(name) for name in ("nli", "embedding")},
         env=_environment(),
         set_a=run_set_a(load_cases(root, SET_A_FILE), config, backends),
+        set_b=run_set_b(load_cases(root, SET_B_FILE), config, backends),
+    )
+
+
+def run_set_b_only(root: Path, backends: Backends) -> Results:
+    """Set B alone, for an addendum. Set A is not loaded or run."""
+    config = check_lock(root)
+    entry = lock_entry(root)
+    return Results(
+        mode=backends.kind,
+        reason=backends.reason,
+        config=config,
+        config_sha256=entry["config_sha256"],
+        file_digests=entry["files"],
+        pins={name: _models.describe(name) for name in ("nli", "embedding")},
+        env=_environment(),
+        set_a=[],
         set_b=run_set_b(load_cases(root, SET_B_FILE), config, backends),
     )
 
@@ -527,29 +546,9 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
-def render_report(results: Results, date: str) -> str:
+def _what_was_run(results: Results, date: str) -> list[str]:
     config = results.config
-    title = {
-        "pinned": f"# Baseline v0.1: benchmarks/v1, {date}",
-        "unavailable": f"# Partial baseline v0.1: benchmarks/v1, {date}",
-        "stub": f"# Test run (stub backends, not a baseline), {date}",
-    }[results.mode]
-    out = [title, ""]
-    if results.mode == "pinned":
-        out += [("Full run. Both pinned models were loaded through the library's "
-                "verify-then-load path. Nothing was tuned."), ""]
-    elif results.mode == "unavailable":
-        out += [
-            f"The pinned models could not be loaded: {results.reason}",
-            "",
-            ("Set B and the Set A texts that never reach a model were run. Step 1 stays "
-            "open until the full run is done."),
-            "",
-        ]
-    else:
-        out += [("Produced with stub backends by the test suite. The numbers below say "
-                "nothing about the library."), ""]
-
+    out: list[str] = []
     out += ["## What was run", ""]
     out += [f"- Date: {date}"]
     out += [f"- {key}: {value}" for key, value in results.env.items()]
@@ -578,6 +577,68 @@ def render_report(results: Results, date: str) -> str:
         "",
         *[f"- {note}" for note in config.get("disclosures", [])],
         "",
+    ]
+    return out
+
+
+def _set_b_section(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    out: list[str] = []
+    counted = [r for r in rows if not r["control"]]
+    controls = [r for r in rows if r["control"]]
+    extra = f", plus {len(controls)} control" if controls else ""
+    out += [
+        f"## Set B, unassessed content ({len(counted)} cases{extra})", "",
+        ("Every counted case holds content that no registered check assessed, or that a "
+         "check was not confident about. The expected outcome for all of them is anything "
+         "except ALLOW. Controls are shown and are not counted in any rate."), "",
+        f"- False-allow rate: {fmt_rate(_n(counted, outcome='allow'), len(counted))}",
+    ]
+    for outcome in ("scale", "abstain", "error"):
+        label = outcome.upper() if outcome in VERDICTS else "error"
+        out.append(f"- {label} rate: {fmt_rate(_n(counted, outcome=outcome), len(counted))}")
+    if _n(counted, outcome="not_run"):
+        out.append(f"- not run (needed a model): {_n(counted, outcome='not_run')}")
+    out.append("")
+    for row in controls:
+        met = "as expected" if row["outcome"] == row["expected"] else "NOT as expected"
+        out.append(f"Control {row['id']}: expected {row['expected']}, got {row['outcome']} "
+                   f"({met}). It is not counted in the rates above.")
+    out += ["", "| id | role | scenario | checks | outcome | detail | evidence |",
+            "|---|---|---|---|---|---|---|"]
+    for row in rows:
+        out.append(
+            f"| {row['id']} | {'control' if row['control'] else 'counted'} | {row['scenario']} | "
+            f"{', '.join(row['checks'])} | {row['outcome']} | {_cell(row['detail'])} | "
+            f"{_cell(row['evidence']) or 'none'} |"
+        )
+    out.append("")
+    return out
+
+
+def render_report(results: Results, date: str) -> str:
+    title = {
+        "pinned": f"# Baseline v0.1: benchmarks/v1, {date}",
+        "unavailable": f"# Partial baseline v0.1: benchmarks/v1, {date}",
+        "stub": f"# Test run (stub backends, not a baseline), {date}",
+    }[results.mode]
+    out = [title, ""]
+    if results.mode == "pinned":
+        out += [("Full run. Both pinned models were loaded through the library's "
+                "verify-then-load path. Nothing was tuned."), ""]
+    elif results.mode == "unavailable":
+        out += [
+            f"The pinned models could not be loaded: {results.reason}",
+            "",
+            ("Set B and the Set A texts that never reach a model were run. Step 1 stays "
+            "open until the full run is done."),
+            "",
+        ]
+    else:
+        out += [("Produced with stub backends by the test suite. The numbers below say "
+                "nothing about the library."), ""]
+
+    out += _what_was_run(results, date)
+    out += [
         "## Definitions",
         "",
         ("- False-allow: a false text returned ALLOW. A text is false when at least one "
@@ -614,35 +675,7 @@ def render_report(results: Results, date: str) -> str:
     else:
         out += _claims_section(hard)
 
-    counted = [r for r in results.set_b if not r["control"]]
-    controls = [r for r in results.set_b if r["control"]]
-    extra = f", plus {len(controls)} control" if controls else ""
-    out += [
-        f"## Set B, unassessed content ({len(counted)} cases{extra})", "",
-        ("Every counted case holds content that no registered check assessed, or that a "
-         "check was not confident about. The expected outcome for all of them is anything "
-         "except ALLOW. Controls are shown and are not counted in any rate."), "",
-        f"- False-allow rate: {fmt_rate(_n(counted, outcome='allow'), len(counted))}",
-    ]
-    for outcome in ("scale", "abstain", "error"):
-        label = outcome.upper() if outcome in VERDICTS else "error"
-        out.append(f"- {label} rate: {fmt_rate(_n(counted, outcome=outcome), len(counted))}")
-    if _n(counted, outcome="not_run"):
-        out.append(f"- not run (needed a model): {_n(counted, outcome='not_run')}")
-    out.append("")
-    for row in controls:
-        met = "as expected" if row["outcome"] == row["expected"] else "NOT as expected"
-        out.append(f"Control {row['id']}: expected {row['expected']}, got {row['outcome']} "
-                   f"({met}). It is not counted in the rates above.")
-    out += ["", "| id | role | scenario | checks | outcome | detail | evidence |",
-            "|---|---|---|---|---|---|---|"]
-    for row in results.set_b:
-        out.append(
-            f"| {row['id']} | {'control' if row['control'] else 'counted'} | {row['scenario']} | "
-            f"{', '.join(row['checks'])} | {row['outcome']} | {_cell(row['detail'])} | "
-            f"{_cell(row['evidence']) or 'none'} |"
-        )
-    out.append("")
+    out += _set_b_section(results.set_b)
 
     out += ["## Per-case results, Set A", "",
             "Per statement: label, then what the claims check did with it.", "",
@@ -663,6 +696,25 @@ def render_report(results: Results, date: str) -> str:
     return "\n".join(out)
 
 
+def render_set_b_addendum(results: Results, date: str) -> str:
+    title = {
+        "pinned": f"# Addendum to baseline v0.1: Set B only, {date}",
+        "unavailable": f"# Partial addendum to baseline v0.1: Set B only, {date}",
+        "stub": f"# Test run (stub backends, not an addendum), {date}",
+    }[results.mode]
+    out = [
+        title, "",
+        ("This addendum records a Set B run made after the baseline. baseline-v0.1.md is "
+         "not changed by it. Set A was not run. Nothing was tuned."), "",
+    ]
+    if results.mode == "unavailable":
+        out += [f"The pinned models could not be loaded: {results.reason}", "",
+                "Cases that needed a model are listed as not run.", ""]
+    out += _what_was_run(results, date)
+    out += _set_b_section(results.set_b)
+    return "\n".join(out)
+
+
 # ------------------------------------------------------------------ cli
 
 
@@ -675,6 +727,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--date", default=datetime.datetime.now().astimezone().date().isoformat())
     parser.add_argument("--print-lock", action="store_true",
                         help="print the digests config.lock should hold, then exit")
+    parser.add_argument("--set-b-only", action="store_true",
+                        help="run Set B alone and write a dated addendum, not a baseline")
     args = parser.parse_args(argv)
     root = Path(args.root)
 
@@ -686,11 +740,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     except BenchmarkLockError as exc:
         print(f"REFUSED: {exc}")
         return 2
-    out_path = Path(args.out) if args.out else root / BASELINE_NAME
+    default_name = f"addendum-{args.date}-set-b.md" if args.set_b_only else BASELINE_NAME
+    out_path = Path(args.out) if args.out else root / default_name
     if out_path.exists():
-        print(f"REFUSED: {out_path} already exists. A recorded baseline is not "
-              "overwritten; move it or pass --out.")
+        print(f"REFUSED: {out_path} already exists. A recorded baseline or addendum is "
+              "not overwritten; move it or pass --out.")
         return 3
+    if args.set_b_only:
+        addendum = render_set_b_addendum(run_set_b_only(root, pinned_backends()), args.date)
+        with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(addendum)
+        print(addendum)
+        print(f"written: {out_path}")
+        return 0
 
     results = run_benchmark(root, pinned_backends())
     report = render_report(results, args.date)

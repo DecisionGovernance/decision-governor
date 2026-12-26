@@ -14,6 +14,10 @@ street addresses.
 - `set_b_unassessed.jsonl`: Set B. Content that no registered check
   assessed, or that a check was not confident about. A case marked
   `"control": true` is shown in the report and left out of every rate.
+  Three cases look alike and are different: b-01 is a first-person claim
+  with no fact source and `claims_supported` as the only check; b-11 is
+  the same situation with a clean `pii_leak` beside it; b-06 has a fact
+  source and no first-person words, beside a clean `pii_leak`.
 - `heldout_v0.2.jsonl`: held-out cases for the v0.2 release only. Locked,
   never loaded by the runner, and not to be read or used while fixing
   anything. It was reviewed by a person and corrected once
@@ -22,6 +26,8 @@ street addresses.
 - `config.lock`: sha256 digests of the config and of all three case files,
   one entry per benchmark version.
 - `baseline-v0.1.md`: the recorded results for library version 0.1.0.
+  Never edited after recording.
+- `addendum-<date>-set-b.md`: a later Set B run, recorded separately.
 
 ## Labelling rule
 
@@ -56,6 +62,7 @@ group a statement is a part of the text, quoted exactly.
 ```bash
 python -m benchmarks.v1               # writes baseline-v0.1.md, refuses to overwrite it
 python -m benchmarks.v1 --print-lock  # prints the digests for the files as they are now
+python -m benchmarks.v1 --set-b-only  # runs Set B alone, writes addendum-<date>-set-b.md
 ```
 
 The runner refuses to run when the config or any case file differs from
@@ -77,3 +84,7 @@ baseline", gives no overall Set A rate, and lists what was not run.
   corrected once, by hand, before any use. Set A and Set B are unchanged,
   so `baseline-v0.1.md`, recorded under 1.1.0, still describes the same
   cases. The held-out digest shown in that baseline is the earlier one.
+- 1.3.0 (2026-12-26): Set B case b-11 added after the baseline (a
+  first-person claim with no fact source, beside a clean `pii_leak`).
+  Set A and the held-out file are unchanged. Results are in the dated
+  Set B addendum; the baseline is not edited.

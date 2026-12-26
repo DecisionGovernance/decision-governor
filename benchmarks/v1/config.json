@@ -1,6 +1,6 @@
 {
   "benchmark": "decision-governor benchmarks/v1",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "policy": "CVaRPolicy",
   "alpha": 0.05,
   "costs": {
@@ -32,6 +32,7 @@
     "Reason for version 1.1.0: case b-05 was replaced. In 1.0.0 it was a learned check at score 1.0 and confidence 0.05, which abstains at the pilot costs and so did not test a quiet low-confidence signal. It is now score 0.003 at confidence 0.3. This value was chosen after the dry check and with the expectation that it returns ALLOW. Control b-10 (same score, confidence 1.0, expected ABSTAIN) was added and is not counted in any rate.",
     "Also in 1.1.0: the labelling rule was written down in benchmarks/v1/README.md and every Set A and hard format label was checked against it. No label was changed. One label was added: in a-hf-06 the phrase 'via Parcelwing Ltd.' had no label and is now labelled supported. The held-out file was not opened or changed.",
     "No pinned-model run of any benchmark version took place before this one.",
-    "Version 1.2.0 (2026-12-26): the held-out file was reviewed by a person and corrected once, by hand, before any use. Set A and Set B are byte-identical to version 1.1.0, so results recorded under 1.1.0 are unaffected. The held-out file has still not been run."
+    "Version 1.2.0 (2026-12-26): the held-out file was reviewed by a person and corrected once, by hand, before any use. Set A and Set B are byte-identical to version 1.1.0, so results recorded under 1.1.0 are unaffected. The held-out file has still not been run.",
+    "Version 1.3.0 (2026-12-26): Set B case b-11 was added after the baseline was recorded: 'I led 40 engineers at Acme.' with no fact source, gated with pii_leak and claims_supported. No such case existed before. An earlier chat description said b-06 covered it; that was wrong, because b-06 supplies a fact source and has no first-person words. Cases b-01 to b-10 are unchanged line for line, and Set A and the held-out file are byte-identical to 1.2.0. The outcomes of b-01 to b-10 were already known from baseline-v0.1.md when b-11 was added. Results for 1.3.0 are recorded in a dated Set B addendum; baseline-v0.1.md is not edited."
   ]
 }

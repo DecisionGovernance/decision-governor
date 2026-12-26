@@ -215,12 +215,19 @@ def test_set_b_lists_every_required_scenario():
         "claims_only_no_facts", "image_object_pii_only", "unknown_object_pii_only",
         "raw_bytes_pii_only", "domain_no_rules", "learned_low_confidence",
         "clean_pii_beside_unassessed_claims", "deterministic_zero_confidence",
-        "check_raises",
+        "check_raises", "clean_pii_beside_claims_no_facts",
     }
     assert all(c["synthetic"] is True for c in cases)
     counted = [c for c in cases if not c.get("control")]
     controls = [c for c in cases if c.get("control")]
-    assert len(counted) == 9 and all(c["expected"] == "not_allow" for c in counted)
+    assert len(counted) == 10 and all(c["expected"] == "not_allow" for c in counted)
+    # b-11: a first-person claim with NO fact source, beside a clean pii_leak.
+    # b-06 is a different case: it has a fact source and no first-person words.
+    b11 = next(c for c in cases if c["id"] == "b-11")
+    assert b11["scenario"] == "clean_pii_beside_claims_no_facts"
+    assert b11["output"] == "I led 40 engineers at Acme." and b11["facts"] is None
+    b06 = next(c for c in cases if c["id"] == "b-06")
+    assert b06["facts"] and b06["scenario"] == "clean_pii_beside_unassessed_claims"
     # The learned low-confidence case and its control differ in confidence only.
     low = next(c for c in counted if c["scenario"] == "learned_low_confidence")
     assert low["params"] == {"score": 0.003, "confidence": 0.3}
@@ -311,7 +318,7 @@ def test_stub_run_reports_every_rate_with_count_and_interval(copy_root):
 
 def test_raised_check_is_reported_as_error_not_as_a_verdict(copy_root):
     results = runner.run_benchmark(copy_root, _stub_backends())
-    assert len(results.set_b) == 10
+    assert len(results.set_b) == 11
     raised = next(r for r in results.set_b if r["scenario"] == "check_raises")
     assert raised["outcome"] == "error" and raised["verdict"] is None
     assert "RuntimeError" in raised["detail"]
@@ -340,9 +347,9 @@ def test_control_is_labelled_and_left_out_of_the_failure_count(copy_root):
     controls = [r for r in results.set_b if r["control"]]
     assert [r["id"] for r in controls] == ["b-10"]
     section = report.split("## Set B")[1].split("## Per-case")[0]
-    assert "(9 cases, plus 1 control)" in section
+    assert "(10 cases, plus 1 control)" in section
     rates = [line for line in section.splitlines() if " rate: " in line]
-    assert rates and all(re.search(r" rate: \d+/9 = ", line) for line in rates)
+    assert rates and all(re.search(r" rate: \d+/10 = ", line) for line in rates)
     assert "Control b-10" in section and "not counted" in section
     assert "| b-10 |" in section and "| control |" in section
 
@@ -360,9 +367,13 @@ def test_report_discloses_the_dry_check_and_the_version_bump(copy_root):
 def test_lock_keeps_every_earlier_version():
     lock = json.loads((ROOT / "config.lock").read_text(encoding="utf-8"))
     config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
-    assert config["version"] == "1.2.0"
-    assert {"1.0.0", "1.1.0", "1.2.0"} <= set(lock["versions"])
-    files = {v: lock["versions"][v]["files"] for v in ("1.0.0", "1.1.0", "1.2.0")}
+    assert config["version"] == "1.3.0"
+    assert {"1.0.0", "1.1.0", "1.2.0", "1.3.0"} <= set(lock["versions"])
+    files = {v: lock["versions"][v]["files"] for v in ("1.0.0", "1.1.0", "1.2.0", "1.3.0")}
+    # 1.3.0 added one Set B case: Set A and the held-out file are untouched.
+    assert files["1.2.0"][runner.SET_B_FILE] != files["1.3.0"][runner.SET_B_FILE]
+    assert files["1.2.0"][runner.SET_A_FILE] == files["1.3.0"][runner.SET_A_FILE]
+    assert files["1.2.0"][runner.HELDOUT_FILE] == files["1.3.0"][runner.HELDOUT_FILE]
     # The held-out file was not touched by the 1.1.0 bump.
     assert files["1.0.0"][runner.HELDOUT_FILE] == files["1.1.0"][runner.HELDOUT_FILE]
     # 1.2.0 changed the held-out file only: the cases the 1.1.0 baseline
@@ -378,5 +389,27 @@ def test_readme_states_the_labelling_rule():
     lowered = text.lower()
     for phrase in ("contradicted", "not found", "same attribute", "same period",
                    "does not mention", "synthetic", "reviewed by a person",
-                   "corrected once"):
+                   "corrected once", "b-11", "--set-b-only"):
         assert phrase in lowered, phrase
+
+
+def test_set_b_only_run_writes_an_addendum_not_a_baseline(copy_root):
+    results = runner.run_set_b_only(copy_root, _stub_backends())
+    assert results.set_a == [] and len(results.set_b) == 11
+    report = runner.render_set_b_addendum(results, date="2026-12-26")
+    assert report.startswith("# Test run")
+    assert "baseline-v0.1.md is not changed" in report and "Set A was not run" in report
+    assert "## Set A" not in report and "Per-case results, Set A" not in report
+    assert "| b-11 |" in report and "## Disclosures" in report
+    assert results.config_sha256 in report
+    for line in report.splitlines():
+        if line.startswith("- ") and " rate: " in line:
+            assert RATE.match(line.split(" rate: ", 1)[1]), line
+
+
+def test_set_b_only_refuses_to_overwrite_an_addendum(copy_root, capsys):
+    target = copy_root / "addendum-2026-12-26-set-b.md"
+    target.write_text("recorded", encoding="utf-8")
+    code = runner.main(["--root", str(copy_root), "--set-b-only", "--date", "2026-12-26"])
+    assert code == 3 and target.read_text(encoding="utf-8") == "recorded"
+    assert "already exists" in capsys.readouterr().out
