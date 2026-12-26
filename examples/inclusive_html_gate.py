@@ -117,4 +117,6 @@ if __name__ == "__main__":
     # contrast_arithmetic reports the checked paragraph's ratio and the
     # promo line as not statically checkable; label_association finds no
     # form controls. All three report the class attribute as something
-    # they do not read, so each is only partly assessed.
+    # they do not read, so each is only partly assessed. (The contrast and
+    # label checks are partial on any clean result: they find problems and
+    # cannot certify a page.)

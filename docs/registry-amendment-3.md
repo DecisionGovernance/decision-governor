@@ -91,7 +91,8 @@ Everything else is `not_assessed` or `partial`:
 assessed by the deterministic text checks: a string, and structured data
 (mappings, lists, tuples, sets) that the walker reads completely, keys and
 nested values alike. A type the walk does not handle, a cycle or excess depth
-(more than `MAX_WALK_DEPTH`, 32 levels) gives `partial`. An object with a
+(more than `MAX_WALK_DEPTH`, 32 levels) gives `partial`, and since the second
+follow-up so does a structure of more than `MAX_WALK_ITEMS`, 50,000 items. An object with a
 `.text` attribute is searched and returns `partial`, because its other fields
 were not read. The old `str()` scan is kept as an extra source of hits, so
 nothing caught before is missed, and it never counts as assessment.
@@ -193,6 +194,7 @@ What each remaining reader returns:
 - `LLMJudgeCheck` formats `str(output)` into its prompt and returns the
   default, assessed. It is a learned check, so it cannot support ALLOW, but
   it does not flag an object it only saw as a string. Left for step 4.
+  (Closed by the second follow-up below: such a result is now `partial`.)
 
 **Tests changed by the follow-up**, each because it asserted behaviour the
 follow-up removed:
@@ -218,6 +220,134 @@ the stale one; a per-version bundle whose manifest is missing is skipped
 silently; and the unassessed clause is not checked for records decided under
 a custom policy.
 
+### Second follow-up, December 26, 2026
+
+A second review, of commits e66323d..592adc2, ran inputs against the checks
+instead of only reading them. The engine clause and the verifier held: 800
+random gates under both policies produced no ALLOW that broke the clause, and
+no verify mismatch. Four inputs still reached ALLOW with a built-in
+deterministic check reporting `assessed`, one outage path reached ALLOW, and
+one structure did not finish. The maintainer directed these corrections the
+same day. Each makes a verdict stricter. No cost, weight or threshold changed.
+
+**The contrast and label checks find problems and cannot certify a page.**
+All of these inputs are wholly on the allowlists, and each returned ALLOW:
+
+- `color:#fff !important;color:#000` on a white background. A browser shows
+  white on white; the check read the last declaration and reported 21.0:1.
+- A `<div>` inside an unclosed `<p>`. A browser closes the paragraph, so the
+  text inherits the outer element's colours; the check read it as a child of
+  the paragraph.
+- `<label for="a"></label>` and `<label><input></label>`: a label with no
+  text gives no name.
+- Two controls with the same `id`, and one `<label>` around two controls: a
+  browser labels only the first.
+
+The allowlist answers "which constructs does the check know". It cannot
+answer "does the check combine them the way a browser does", and these checks
+do not: they implement neither HTML tree construction, nor the cascade, nor
+the accessible-name computation. So for `contrast_arithmetic` and
+`label_association`, a result with nothing found is now always `partial`,
+with the reason "static reading cannot confirm what a browser shows". A gate
+holding either check returns SCALE at best. A violation is reported as
+before, and is `assessed` when the page is wholly on the list.
+`alt_text_presence` is unchanged and can still support ALLOW.
+
+This replaces two statements in the first follow-up above, for these two
+checks only: "each check returns `assessed` only when every tag, every
+attribute and every inline style property is on a short list that check fully
+understands", and "a page fully on the list with nothing for the check to
+inspect is `assessed`". Both still hold for `alt_text_presence`.
+
+**`output_domain` names the schema keywords it does not implement.** The
+schema subset is `required`, `properties`, a top-level `type` of `"object"`,
+and a property's `type` when it is one of string, number, integer, boolean,
+array, object. Any other keyword or type name (the review used `maximum`,
+`enum`, `additionalProperties` and `{"type": "decimal"}`) was skipped
+silently and the result was `assessed`. It is now `partial`, and each part
+not evaluated is named by path, for example `properties.amount.maximum`.
+Pure annotations assert nothing and are exempt: `title`, `description`,
+`$comment`, `examples`, `default`, `$schema`, `$id`.
+
+**The LLM judge says when it did not assess.** A degraded result (outage,
+timeout, malformed answer, a template that does not render) is
+`not_assessed`. Its score and confidence stay 1.0 and 0.3. Before, whether an
+outage blocked ALLOW depended on where the policy's threshold sat: with
+`ThresholdPolicy(0.35, 0.60)` an outage beside a clean `pii_leak` returned
+ALLOW. A judge that answers about an output that is not a plain string
+returns `partial`: it was shown the formatted form of the object, which is
+not a reading of it. This closes the `LLMJudgeCheck` item in the reader list
+above and the "LLM judge's degraded result is unchanged" line below.
+
+**The structure walker has an item limit.** `MAX_WALK_ITEMS = 50_000`:
+the walk counts every container, key and leaf it reaches, a shared one each
+time, and past the limit it stops and the reading is `partial`. A list that
+reuses its own parts, `node = [node, node]` repeated 31 times, is inside
+`MAX_WALK_DEPTH` and has about two billion leaves; it now returns in about
+0.07 seconds on the development machine, and a test requires under one second. The cost, stated plainly: past the limit the rest is not
+searched and the structure's `str()` form is not built (it is as large as
+the walk), so a hit beyond the first 50,000 items is not reported. Such an
+output returns SCALE at least; before, if it finished, a hit there returned
+ABSTAIN.
+
+**Tests added:** `tests/test_assessment_review2.py`, one test or more per
+input above. 47 of them were run and seen failing before the fix. The two
+31-deep walker tests were not run before the fix, because they would not
+have finished. Also added: a test that fails if the HTML checks parse
+structured data as a page (the one mutation the review's run did not catch;
+it passes before and after, and was confirmed by applying that mutation to
+a temporary copy); and the LLM judge in
+`test_every_builtin_check_reports_unreadable_input_as_not_assessed`, where a
+judge that answers is `partial` and a judge that fails is `not_assessed`.
+
+**Existing tests changed**, each because it asserted that a clean contrast or
+label result was `assessed`, or that a gate holding those checks returned
+ALLOW:
+
+- `test_assessment.py::test_contrast_is_partial_when_some_elements_are_not_statically_checkable`:
+  the fully checkable clean page is now `partial`, not `assessed`. Added: a
+  violation is `assessed` when everything was checkable, and `partial` beside
+  an unchecked element or loose text.
+- `test_assessment_followup.py::test_a_page_fully_on_the_allowlist_is_assessed`:
+  now the alt-text check only. The contrast and label cases moved to the new
+  `test_a_clean_page_on_the_allowlist_is_partial_for_the_browser_reason_only`
+  (was `assessed`, now `partial`). 2 cases.
+- `test_assessment_followup.py::test_the_inclusive_gate_allows_a_page_fully_on_the_allowlist`:
+  ALLOW to SCALE, renamed `..._scales_...`. It keeps an ALLOW case with the
+  alt-text check alone.
+- `test_assessment_followup.py::test_on_list_page_with_nothing_to_check_is_assessed_with_nothing_found`:
+  renamed `..._reports_nothing_found`. The two label cases and the contrast
+  case are `partial`; the alt case is still `assessed`. 3 cases.
+- `test_assessment_followup.py::test_escaped_angle_brackets_in_text_are_not_mistaken_for_markup`:
+  the clean page is `partial` for the browser reason alone; the `assessed`
+  assertion moved to the low-contrast variant.
+- `test_assessment_followup.py::test_label_check_understands_id_and_the_other_checks_do_not`:
+  the clean form is `partial` for the browser reason alone and does not name
+  `id`; an unlabelled control with an `id` is `assessed`.
+- `test_inclusive.py::test_every_recognized_label_mechanism_passes` and
+  `test_aria_labelledby_target_with_nested_markup_counts_as_labeled`: score 0
+  as before; evidence was empty and now holds the one browser-reason line.
+- `test_inclusive.py::test_only_excluded_types_is_assessed_with_nothing_found`:
+  `assessed` to `partial`, renamed `..._is_partial_with_nothing_found`.
+- `test_inclusive.py::test_html_with_a_form_scales_on_this_gate`: still
+  SCALE. It asserted that no reason line came from the label check; there is
+  now one, the browser reason.
+- `test_inclusive.py::test_clean_html_is_allowed_through_the_same_gate`:
+  ALLOW to SCALE, renamed `test_clean_html_scales_through_the_same_gate`. It
+  keeps an ALLOW case with the alt-text check alone.
+- `test_inclusive.py::test_html_with_text_of_unknown_colour_scales`: still
+  SCALE. `decided_by` was `not_assessed` and is now `ceiling`, because the
+  label check was the one assessed check on that page.
+- `test_assessment.py::test_every_builtin_check_reports_unreadable_input_as_not_assessed`:
+  not a contrast or label test. Its nine checks keep the same assertions; it
+  now takes an expected state per check so the judge can be added, and also
+  asserts no ALLOW beside an assessed deterministic check.
+
+**Still open:** the three items listed under "Still open from that review"
+above. The LLM judge still formats `str(output)` into its prompt, so a very
+large structure handed to the judge is slow to format. The adversarial
+example gate's keyword guard is unchanged.
+
 ### Not in this amendment
 
 - Texts in which only some sentences are recognised as claims (step 3).
@@ -226,7 +356,8 @@ a custom policy.
 - Checks that raise (step 9).
 - The adversarial example gate's keyword guard still reads `str(output)`. It
   only ever receives strings from the corpus and is left as it is.
-- The LLM judge's degraded result is unchanged.
+- The LLM judge's degraded result was unchanged here. The second follow-up
+  above makes it `not_assessed`.
 
 ### Known limits, stated plainly
 

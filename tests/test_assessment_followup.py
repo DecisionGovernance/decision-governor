@@ -260,29 +260,68 @@ ON_LIST_PAGE = (
 )
 
 
-@pytest.mark.parametrize("check", HTML_CHECKS, ids=lambda c: c.name)
-def test_a_page_fully_on_the_allowlist_is_assessed(check):
+# Second follow-up to Amendment 3: the contrast and label checks find
+# problems and cannot certify a page, so a clean result from either is
+# partial, for this one stated reason. The alt-text check is unchanged.
+BROWSER_REASON = "static reading cannot confirm what a browser shows"
+
+
+def na_lines(result):
+    return [line for line in result.evidence if line.startswith("n/a")]
+
+
+def test_a_page_fully_on_the_allowlist_is_assessed():
+    # Was parametrized over all three HTML checks.
+    result = AltTextPresence().run(ON_LIST_PAGE, {})
+    assert result.assessment is Assessment.ASSESSED, result.evidence
+    assert result.score == 0.0
+    assert not na_lines(result)
+
+
+@pytest.mark.parametrize("check", [ContrastArithmetic(), LabelAssociation()],
+                         ids=lambda c: c.name)
+def test_a_clean_page_on_the_allowlist_is_partial_for_the_browser_reason_only(check):
     result = check.run(ON_LIST_PAGE, {})
-    assert result.assessment is Assessment.ASSESSED, result.evidence
+    assert result.assessment is Assessment.PARTIAL, result.evidence
     assert result.score == 0.0
-    assert not any(line.startswith("n/a") for line in result.evidence)
+    # Nothing on the page is off the list: the one reason is the browser.
+    (only,) = na_lines(result)
+    assert BROWSER_REASON in only
 
 
-def test_the_inclusive_gate_allows_a_page_fully_on_the_allowlist():
+def test_the_inclusive_gate_scales_a_page_fully_on_the_allowlist():
+    # Was test_the_inclusive_gate_allows_a_page_fully_on_the_allowlist.
     verdict = gov_of(PIILeak(), *HTML_CHECKS).evaluate(ON_LIST_PAGE)
-    assert verdict.decision is Decision.ALLOW and verdict.reasons == []
+    assert verdict.decision is Decision.SCALE
+    assert verdict.decided_by == "not_assessed"
+    assert [line.split(" -> ")[0] for line in verdict.reasons] == [
+        "contrast_arithmetic", "label_association",
+    ]
+    assert all(BROWSER_REASON in line for line in verdict.reasons)
+    # Without the two checks that cannot certify a page, it is still ALLOW.
+    alt_only = gov_of(PIILeak(), AltTextPresence()).evaluate(ON_LIST_PAGE)
+    assert alt_only.decision is Decision.ALLOW and alt_only.reasons == []
 
 
-@pytest.mark.parametrize("check, html", [
-    (AltTextPresence(), "<p>no images here</p>"),
-    (LabelAssociation(), "<p>no form here</p>"),
-    (LabelAssociation(), '<form><input type="hidden" name="csrf"><input type="submit"></form>'),
-    (ContrastArithmetic(), '<div><img src="x.png" alt="x"></div>'),
+@pytest.mark.parametrize("check, html, expected", [
+    (AltTextPresence(), "<p>no images here</p>", Assessment.ASSESSED),
+    (LabelAssociation(), "<p>no form here</p>", Assessment.PARTIAL),
+    (LabelAssociation(), '<form><input type="hidden" name="csrf"><input type="submit"></form>',
+     Assessment.PARTIAL),
+    (ContrastArithmetic(), '<div><img src="x.png" alt="x"></div>', Assessment.PARTIAL),
 ], ids=["alt_no_images", "label_no_form", "label_only_hidden_and_submit", "contrast_no_text"])
-def test_on_list_page_with_nothing_to_check_is_assessed_with_nothing_found(check, html):
+def test_on_list_page_with_nothing_to_check_reports_nothing_found(check, html, expected):
+    # Was ..._is_assessed_with_nothing_found. The alt check still is; the
+    # other two are partial, for the browser reason and no other.
     result = check.run(html, {})
-    assert result.assessment is Assessment.ASSESSED, result.evidence
+    assert result.assessment is expected, result.evidence
     assert result.score == 0.0
+    assert not result.evidence[0].startswith("n/a")
+    if expected is Assessment.PARTIAL:
+        (only,) = na_lines(result)
+        assert BROWSER_REASON in only
+    else:
+        assert not na_lines(result)
 
 
 @pytest.mark.parametrize("check", HTML_CHECKS, ids=lambda c: c.name)
@@ -407,9 +446,13 @@ def test_escaped_angle_brackets_in_text_are_not_mistaken_for_markup():
     html = ('<p style="color: #000000; background-color: #ffffff">'
             "2 &lt; 3 &amp; 4 &#62; 1</p>")
     result = ContrastArithmetic().run(html, {})
-    assert result.assessment is Assessment.ASSESSED, result.evidence
-    assert any("2 < 3 & 4 > 1" in line for line in
-               ContrastArithmetic().run(html.replace("#000000", "#eeeeee"), {}).evidence)
+    # A clean contrast result is partial for the browser reason alone: the
+    # escaped brackets are not named as markup the parser could not parse.
+    (only,) = na_lines(result)
+    assert BROWSER_REASON in only
+    low = ContrastArithmetic().run(html.replace("#000000", "#eeeeee"), {})
+    assert any("2 < 3 & 4 > 1" in line for line in low.evidence)
+    assert low.assessment is Assessment.ASSESSED, low.evidence
 
 
 def test_html_inside_a_text_object_is_partial():
@@ -425,9 +468,17 @@ def test_html_inside_a_text_object_is_partial():
 def test_label_check_understands_id_and_the_other_checks_do_not():
     form = ('<body style="color: #333333; background-color: #ffffff">'
             '<form><label for="em">Email</label><input id="em" type="email"></form></body>')
-    assert LabelAssociation().run(form, {}).assessment is Assessment.ASSESSED
+    # A clean label result is partial for the browser reason alone; the id
+    # is not named as something the label check does not read.
+    (only,) = na_lines(LabelAssociation().run(form, {}))
+    assert BROWSER_REASON in only and "id attribute" not in only
+    unlabelled = LabelAssociation().run('<form><input id="em" type="email"></form>', {})
+    assert (unlabelled.score, unlabelled.assessment) == (1.0, Assessment.ASSESSED)
     assert AltTextPresence().run(form, {}).assessment is Assessment.PARTIAL
+    assert any("the id attribute" in line for line in AltTextPresence().run(form, {}).evidence)
     assert ContrastArithmetic().run(form, {}).assessment is Assessment.PARTIAL
+    # (form controls are off the contrast check's list as whole elements)
+    assert any("<input>" in line for line in ContrastArithmetic().run(form, {}).evidence)
 
 
 # -------------------------------------------- the verifier clause under CVaR

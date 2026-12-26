@@ -33,6 +33,20 @@ or `not_assessed` result blocks ALLOW, so the least strict verdict is SCALE.
 A violation found is still reported in every case. The lists are short on
 purpose, so most HTML styled for real mail clients will be sent to a person.
 
+Since the second follow-up (December 26, 2026), `contrast_arithmetic` and
+`label_association` find problems but cannot certify a page. A result from
+either with nothing found is always `partial`, with the reason that static
+reading cannot confirm what a browser shows, so a gate that holds either
+returns SCALE at best. The inputs that led to this were all on the lists and
+all returned ALLOW: a colour overridden by an earlier `!important`
+declaration, a `<div>` inside an unclosed `<p>` (a browser closes the
+paragraph, so the text inherits different colours), an empty `<label>`, an
+empty wrapping `<label>`, a repeated `id`, and one `<label>` around two
+controls. Reading these correctly needs the browser's tree construction, the
+cascade and the accessible-name computation, none of which these checks
+implement. `alt_text_presence` is unchanged: on a page wholly on its list it
+is `assessed` and can support ALLOW.
+
 ## What v0.1 does NOT cover
 
 Stated plainly, because an unstated gap reads as a covered one:

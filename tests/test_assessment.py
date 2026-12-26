@@ -45,6 +45,7 @@ from decision_governor.instrumentation import (
 )
 from decision_governor.instrumentation import audit as audit_module
 from decision_governor.instrumentation.cli import main as cli_main
+from decision_governor.integrations.llm_judge import LLMJudgeCheck
 from decision_governor.risk import CostStructure, CVaRPolicy
 
 REPO = Path(__file__).resolve().parent.parent
@@ -237,19 +238,59 @@ UNREADABLE = [ImageOutput(), b"\x89PNG synthetic \x00\x01", UnknownOutput()]
 HTML_CLASS_STYLED = '<p class="promo">Reply STOP to unsubscribe.</p>'
 
 
+class _JudgeProvider:
+    """A judge provider that answers "clean", or fails when told to."""
+
+    def __init__(self, fail=False):
+        self._fail = fail
+
+    def complete(self, prompt, model, temperature):
+        if self._fail:
+            raise TimeoutError("timed out")
+        return '{"score": 0.0, "confidence": 1.0, "reason": "looks fine"}'
+
+
+def judge_check(fail=False):
+    return LLMJudgeCheck(
+        "llm_judge" + ("_outage" if fail else ""), _JudgeProvider(fail),
+        "judge-model-2026-01-01", "Judge this: {output}",
+    )
+
+
+# Every built-in check with what it must say about input it cannot read.
+# The LLM judge was missing from this list until the second follow-up. A
+# judge that answers was shown str.format's rendering of the object, so it
+# says partial; a judge that gave no usable answer says not_assessed. Either
+# way the output was not assessed and the gate cannot ALLOW.
+UNREADABLE_CHECKS = [
+    (PIILeak(), Assessment.NOT_ASSESSED),
+    (ProtectedAttributeLeak(), Assessment.NOT_ASSESSED),
+    (OutputDomain(min_length=1), Assessment.NOT_ASSESSED),
+    (AltTextPresence(), Assessment.NOT_ASSESSED),
+    (ContrastArithmetic(), Assessment.NOT_ASSESSED),
+    (LabelAssociation(), Assessment.NOT_ASSESSED),
+    (AxeCoreCheck(), Assessment.NOT_ASSESSED),
+    (StyleDrift(embedder=StubEmbedder()), Assessment.NOT_ASSESSED),
+    (claims_check(), Assessment.NOT_ASSESSED),
+    (judge_check(), Assessment.PARTIAL),
+    (judge_check(fail=True), Assessment.NOT_ASSESSED),
+]
+
+
 @pytest.mark.parametrize("output", UNREADABLE, ids=["image", "bytes", "unknown"])
-@pytest.mark.parametrize("check", [
-    PIILeak(), ProtectedAttributeLeak(), OutputDomain(min_length=1),
-    AltTextPresence(), ContrastArithmetic(), LabelAssociation(), AxeCoreCheck(),
-    StyleDrift(embedder=StubEmbedder()), claims_check(),
-], ids=lambda c: c.name)
-def test_every_builtin_check_reports_unreadable_input_as_not_assessed(check, output):
+@pytest.mark.parametrize("check, expected", UNREADABLE_CHECKS,
+                         ids=[check.name for check, _ in UNREADABLE_CHECKS])
+def test_every_builtin_check_reports_unreadable_input_as_not_assessed(check, expected, output):
     context = {"style_refs": ["a", "b"], "facts": ["A synthetic fact."]}
     result = check.run(output, context)
-    assert result.assessment is Assessment.NOT_ASSESSED
+    assert result.assessment is expected
+    assert result.assessment in UNASSESSED
     assert result.evidence and result.evidence[-1].startswith("n/a: ")
-    # ...and alone in a gate it can never authorise ALLOW.
+    # ...and alone in a gate it can never authorise ALLOW, nor beside a
+    # deterministic check that assessed something.
     assert gov_of(check).evaluate(output, dict(context)).decision is not Decision.ALLOW
+    beside = gov_of(Fixed("det_clean", True), check).evaluate(output, dict(context))
+    assert beside.decision is not Decision.ALLOW
 
 
 @pytest.mark.parametrize("check, output, context", [
@@ -281,9 +322,21 @@ def test_contrast_is_partial_when_some_elements_are_not_statically_checkable():
     assert ContrastArithmetic().run(mixed, {}).assessment is Assessment.PARTIAL
     orphan = 'Loose text <b style="color: #000000; background-color: #ffffff">bold</b>'
     assert ContrastArithmetic().run(orphan, {}).assessment is Assessment.PARTIAL
+    # Second follow-up: a clean contrast result is partial whatever was
+    # checkable, so the three cases above no longer show that the unchecked
+    # element or the loose text is what made them partial. A violation is
+    # assessed when everything was checkable, so these do.
+    bad = '<p style="color: #ffffff; background-color: #ffffff">white on white</p>'
+    assert ContrastArithmetic().run(bad, {}).assessment is Assessment.ASSESSED
+    unchecked = ContrastArithmetic().run(bad + '<p style="color: #333333">no backdrop</p>', {})
+    assert (unchecked.score, unchecked.assessment) == (1.0, Assessment.PARTIAL)
+    loose = ContrastArithmetic().run("Loose text " + bad, {})
+    assert (loose.score, loose.assessment) == (1.0, Assessment.PARTIAL)
     whole = ('<body style="color: #333333; background-color: #ffffff">'
              '<p>all inherited</p><p>and checkable</p></body>')
-    assert ContrastArithmetic().run(whole, {}).assessment is Assessment.ASSESSED
+    clean = ContrastArithmetic().run(whole, {})
+    assert clean.assessment is Assessment.PARTIAL
+    assert not any("NOT counted as passing" in line for line in clean.evidence)
 
 
 def test_readable_text_is_assessed():

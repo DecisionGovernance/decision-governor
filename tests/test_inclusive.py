@@ -28,6 +28,8 @@ from decision_governor.inclusive import (
 from decision_governor.inclusive._html import looks_like_html, parse_elements
 from decision_governor.risk import CostStructure, CVaRPolicy
 
+BROWSER_REASON = "static reading cannot confirm what a browser shows"
+
 CLEAN_HTML = """\
 <html><body style="background-color: #ffffff">
   <img src="logo.png" alt="Acme logo">
@@ -202,7 +204,11 @@ def test_every_recognized_label_mechanism_passes():
     </form>
     """
     result = LabelAssociation().run(html, {})
-    assert result.score == 0.0 and result.evidence == []
+    # Second follow-up to Amendment 3: nothing found, and the one evidence
+    # line says a clean label result cannot certify the page.
+    assert result.score == 0.0 and result.assessment is Assessment.PARTIAL
+    (only,) = result.evidence
+    assert only.startswith("n/a: ") and BROWSER_REASON in only
 
 
 def test_aria_labelledby_target_with_nested_markup_counts_as_labeled():
@@ -212,7 +218,11 @@ def test_aria_labelledby_target_with_nested_markup_counts_as_labeled():
     html = ('<form><span id="lbl"><b>Visible label</b></span>'
             '<input type="text" name="n" aria-labelledby="lbl"></form>')
     result = LabelAssociation().run(html, {})
-    assert result.score == 0.0 and result.evidence == []
+    # Second follow-up to Amendment 3: nothing found, and the one evidence
+    # line says a clean label result cannot certify the page.
+    assert result.score == 0.0 and result.assessment is Assessment.PARTIAL
+    (only,) = result.evidence
+    assert only.startswith("n/a: ") and BROWSER_REASON in only
 
 
 def test_aria_labelledby_with_missing_target_is_unlabeled():
@@ -247,15 +257,17 @@ def test_unlabeled_input_fires_with_identifying_evidence():
     assert "name=q" in result.evidence[0]
 
 
-def test_only_excluded_types_is_assessed_with_nothing_found():
-    # Was test_only_excluded_types_means_skip_not_pass, which asserted only
-    # the "n/a" wording. Follow-up to Amendment 3: a form the check fully
-    # understands, holding only inputs that need no label, was assessed.
+def test_only_excluded_types_is_partial_with_nothing_found():
+    # Was test_only_excluded_types_means_skip_not_pass, then
+    # ..._is_assessed_with_nothing_found. Second follow-up to Amendment 3:
+    # a clean label result is partial, because the check cannot certify a
+    # page. It is still not a skip: the finding comes first.
     html = '<form><input type="hidden" name="csrf"><input type="submit"></form>'
     result = LabelAssociation().run(html, {})
-    assert result.assessment is Assessment.ASSESSED and result.score == 0.0
+    assert result.assessment is Assessment.PARTIAL and result.score == 0.0
     assert "no labelable form controls" in result.evidence[0]
     assert not result.evidence[0].startswith("n/a")
+    assert BROWSER_REASON in result.evidence[-1]
 
 
 # ----------------------------------------------------------- axe shell
@@ -324,13 +336,29 @@ def test_html_with_a_form_scales_on_this_gate():
     verdict = _inclusive_gate().evaluate(form_page)
     assert verdict.decision is Decision.SCALE
     assert any(line.startswith("contrast_arithmetic -> partial") for line in verdict.reasons)
-    assert not any(line.startswith("label_association") for line in verdict.reasons)
+    # Second follow-up: the label check found nothing and says it cannot
+    # certify the page. It names nothing on the page as unread.
+    (label_line,) = [l for l in verdict.reasons if l.startswith("label_association")]
+    assert label_line.startswith("label_association -> partial")
+    assert BROWSER_REASON in label_line and "does not read" not in label_line
 
 
-def test_clean_html_is_allowed_through_the_same_gate():
+def test_clean_html_scales_through_the_same_gate():
+    # Was test_clean_html_is_allowed_through_the_same_gate (ALLOW). Second
+    # follow-up to Amendment 3: the contrast and label checks cannot
+    # certify a page, so a gate holding either returns SCALE at best.
     assert FULLY_STATIC_HTML != CLEAN_HTML
     verdict = _inclusive_gate().evaluate(FULLY_STATIC_HTML)
-    assert verdict.decision is Decision.ALLOW
+    assert verdict.decision is Decision.SCALE
+    assert verdict.decided_by == "not_assessed"
+    assert [line.split(" -> ")[0] for line in verdict.reasons] == [
+        "contrast_arithmetic", "label_association",
+    ]
+    assert all(BROWSER_REASON in line for line in verdict.reasons)
+    # The alt-text check alone still supports ALLOW on the same page.
+    gov = Governor()
+    gov.register(AltTextPresence())
+    assert gov.evaluate(FULLY_STATIC_HTML).decision is Decision.ALLOW
 
 
 def test_html_with_text_of_unknown_colour_scales():
@@ -338,7 +366,11 @@ def test_html_with_text_of_unknown_colour_scales():
     # statically known colour, so contrast was only partly assessed.
     verdict = _inclusive_gate().evaluate(CLEAN_HTML)
     assert verdict.decision is Decision.SCALE
-    assert verdict.decided_by == "not_assessed"
+    # Was "not_assessed". The label check was the one assessed check on
+    # this page (alt and contrast do not read its id). A clean label
+    # result is now partial, so no deterministic check assessed the page
+    # and the ceiling is what decides.
+    assert verdict.decided_by == "ceiling"
     assert any(line.startswith("contrast_arithmetic -> partial") for line in verdict.reasons)
 
 

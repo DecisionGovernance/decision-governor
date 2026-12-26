@@ -243,6 +243,18 @@ def _off_list(
     return list(dict.fromkeys(found))
 
 
+# Amendment 3, second follow-up. The contrast and label checks read markup
+# statically. They do not build the tree a browser builds (implied end
+# tags, foster parenting), apply the cascade (!important) or compute an
+# accessible name (an empty label, a repeated id, one label around two
+# controls). So they can find a problem, and they cannot certify a page:
+# a result with nothing found is partial, never assessed.
+_BROWSER_CAVEAT = (
+    "nothing found, but static reading cannot confirm what a browser shows; "
+    "this check finds problems and cannot certify a page"
+)
+
+
 def _open_html(
     check: CheckBase, output: Any, context: Mapping[str, Any]
 ) -> tuple[Document | None, Reading, CheckResult | None]:
@@ -268,10 +280,16 @@ def _result(
     reading: Reading,
     off_list: list[str],
     also_partial: bool = False,
+    clean_is_partial: bool = False,
 ) -> CheckResult:
     """Score and evidence as found; the assessment says how much of the
-    document stood behind them. A violation is reported either way."""
+    document stood behind them. A violation is reported either way.
+
+    `clean_is_partial` is set by the contrast and label checks: when they
+    find nothing, the result is partial and says why (see _BROWSER_CAVEAT).
+    """
     evidence = list(evidence)
+    uncertified = clean_is_partial and score == 0.0
     if off_list:
         shown = ", ".join(off_list[:6])
         more = f", and {len(off_list) - 6} more" if len(off_list) > 6 else ""
@@ -281,7 +299,9 @@ def _result(
         )
     if not reading.complete:
         evidence.append(f"n/a: {reading.reason}")
-    partial = bool(off_list) or not reading.complete or also_partial
+    if uncertified:
+        evidence.append(f"n/a: {_BROWSER_CAVEAT}")
+    partial = bool(off_list) or not reading.complete or also_partial or uncertified
     return CheckResult(
         score=score, confidence=1.0, evidence=evidence,
         assessment=Assessment.PARTIAL if partial else Assessment.ASSESSED,
@@ -342,10 +362,12 @@ class ContrastArithmetic(CheckBase):
     statically checkable", never counted as passing: an unchecked element
     is unknown, and reporting unknown as safe would be false safety.
 
-    Assessed only when the whole document is on this check's allowlist:
-    with no <style>, no class, no id and no presentational attribute, an
-    inline style on the element or an ancestor is the only thing that can
-    set a colour, so the arithmetic describes what a reader will see.
+    This check finds contrast problems; it cannot certify a page. A
+    result with nothing found is always partial, because static reading
+    cannot confirm what a browser shows: the check does not build the
+    browser's tree or apply the cascade (Amendment 3, second follow-up).
+    A violation found on a page that is wholly on this check's allowlist
+    is assessed; off the list it is partial, and reported either way.
     """
 
     name = "contrast_arithmetic"
@@ -370,7 +392,10 @@ class ContrastArithmetic(CheckBase):
                 evidence.append(
                     "note: text outside any element was not checked — NOT counted as passing"
                 )
-            return _result(0.0, evidence, reading, off_list, also_partial=doc.orphan_text)
+            return _result(
+                0.0, evidence, reading, off_list,
+                also_partial=doc.orphan_text, clean_is_partial=True,
+            )
 
         checkable: list[tuple[Element, float]] = []
         unchecked = 0
@@ -409,6 +434,7 @@ class ContrastArithmetic(CheckBase):
         return _result(
             1.0 if failing else 0.0, evidence, reading, off_list,
             also_partial=bool(unchecked) or doc.orphan_text,
+            clean_is_partial=True,
         )
 
 
@@ -424,8 +450,13 @@ class LabelAssociation(CheckBase):
     hidden/submit/button inputs are excluded: they don't need labels, and
     including them would generate false positives.
 
-    Assessed only when the whole document is on this check's allowlist,
-    so that <input>, <select> and <textarea> are the only controls in it.
+    This check finds unlabelled controls; it cannot certify a page. A
+    result with nothing found is always partial, because static reading
+    cannot confirm what a browser shows: the check does not compute an
+    accessible name, so an empty label, a repeated id or one label around
+    two controls reads as labelled (Amendment 3, second follow-up). A
+    violation found on a page that is wholly on this check's allowlist is
+    assessed; off the list it is partial, and reported either way.
     """
 
     name = "label_association"
@@ -450,7 +481,8 @@ class LabelAssociation(CheckBase):
         ]
         if not controls:
             return _result(
-                0.0, ["no labelable form controls in output"], reading, off_list
+                0.0, ["no labelable form controls in output"], reading, off_list,
+                clean_is_partial=True,
             )
 
         labels_for = {
@@ -493,4 +525,7 @@ class LabelAssociation(CheckBase):
             f"(id={e.attrs.get('id', 'none')}, name={e.attrs.get('name', 'none')})"
             for e in unlabeled
         ]
-        return _result(clamp01(len(unlabeled) / len(controls)), evidence, reading, off_list)
+        return _result(
+            clamp01(len(unlabeled) / len(controls)), evidence, reading, off_list,
+            clean_is_partial=True,
+        )

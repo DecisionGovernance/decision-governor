@@ -68,6 +68,12 @@ def modality_of(output: Any, context: Mapping[str, Any]) -> str:
 # How deep the structured-data walk goes before it admits it stopped.
 MAX_WALK_DEPTH = 32
 
+# How many items (containers, keys and leaves, counting a shared one each
+# time it is reached) the walk visits before it admits it stopped. Without
+# it, a structure that reuses its own parts, such as node = [node, node]
+# repeated 31 times, is within MAX_WALK_DEPTH and has two billion leaves.
+MAX_WALK_ITEMS = 50_000
+
 
 @dataclass(frozen=True)
 class Reading:
@@ -102,9 +108,28 @@ def _safe_str(output: Any) -> str:
         return ""
 
 
-def _walk(node: Any, parts: list[str], seen: set[int], depth: int, gaps: list[str]) -> None:
+def _over_budget_gap() -> str:
+    return f"more than {MAX_WALK_ITEMS} items (the rest were not read)"
+
+
+def _walk(
+    node: Any, parts: list[str], seen: set[int], depth: int, gaps: list[str],
+    budget: list[int],
+) -> None:
     """Collect every key and scalar leaf of a nested structure as text.
-    Anything not handled is recorded in `gaps`, never silently skipped."""
+    Anything not handled is recorded in `gaps`, never silently skipped.
+
+    `budget` is a one-item list holding how many more items may be
+    visited. When it runs out the walk stops everywhere at once and says
+    so in `gaps`; what was collected before that is kept.
+    """
+    if budget[0] <= 0:
+        gap = _over_budget_gap()
+        if gap not in gaps:
+            gaps.append(gap)
+        budget[0] = -1
+        return
+    budget[0] -= 1
     if isinstance(node, str):
         parts.append(node)
         return
@@ -121,11 +146,15 @@ def _walk(node: Any, parts: list[str], seen: set[int], depth: int, gaps: list[st
         seen.add(id(node))
         if isinstance(node, Mapping):
             for key, value in node.items():
-                _walk(key, parts, seen, depth + 1, gaps)   # keys can hold PII too
-                _walk(value, parts, seen, depth + 1, gaps)
+                _walk(key, parts, seen, depth + 1, gaps, budget)   # keys can hold PII too
+                _walk(value, parts, seen, depth + 1, gaps, budget)
+                if budget[0] < 0:
+                    break
         else:
             for item in node:
-                _walk(item, parts, seen, depth + 1, gaps)
+                _walk(item, parts, seen, depth + 1, gaps, budget)
+                if budget[0] < 0:
+                    break
         seen.discard(id(node))
         return
     gaps.append(f"a value of type {type(node).__name__}")
@@ -138,6 +167,18 @@ def _declared_modality(output: Any, context: Mapping[str, Any]) -> str | None:
         return declared
     from_context = context.get("output_modality")
     return from_context if isinstance(from_context, str) else None
+
+
+_STRUCTURES = (Mapping, list, tuple, AbstractSet)
+
+
+def _walk_structure(output: Any) -> tuple[list[str], list[str], bool]:
+    """(parts, gaps, within_budget) for a mapping, list, tuple or set."""
+    parts: list[str] = []
+    gaps: list[str] = []
+    budget = [MAX_WALK_ITEMS]
+    _walk(output, parts, set(), 0, gaps, budget)
+    return parts, gaps, budget[0] >= 0
 
 
 def read_output(output: Any, context: Mapping[str, Any]) -> Reading:
@@ -156,8 +197,18 @@ def read_output(output: Any, context: Mapping[str, Any]) -> Reading:
 
     Whatever was not read, the output's str() form is offered as
     `fallback`: an extra place to find hits, never proof of reading.
+    The one exception is a structure with more than MAX_WALK_ITEMS items:
+    its str() form is as large as the walk that was cut short, so it is
+    not built, and `fallback` is empty.
     """
-    fallback = output if isinstance(output, str) else _safe_str(output)
+    walked: tuple[list[str], list[str], bool] | None = None
+    if isinstance(output, str):
+        fallback = output
+    elif isinstance(output, _STRUCTURES):
+        walked = _walk_structure(output)
+        fallback = _safe_str(output) if walked[2] else ""
+    else:
+        fallback = _safe_str(output)
     declared = _declared_modality(output, context)
     if declared is not None and declared != "text":
         return Reading(
@@ -168,10 +219,8 @@ def read_output(output: Any, context: Mapping[str, Any]) -> Reading:
         return Reading(output, True, "", "", True)
     if isinstance(output, (bytes, bytearray, memoryview)):
         return Reading(None, False, "raw bytes are not decoded or read", fallback, False)
-    if isinstance(output, (Mapping, list, tuple, AbstractSet)):
-        parts: list[str] = []
-        gaps: list[str] = []
-        _walk(output, parts, set(), 0, gaps)
+    if walked is not None:
+        parts, gaps, _ = walked
         if not parts:
             reason = "structured output held nothing readable"
             if gaps:

@@ -21,11 +21,52 @@ _JSON_TYPES: dict[str, type | tuple[type, ...]] = {
     "object": dict,
 }
 
+# The whole of the JSON-schema subset this check implements (Amendment 3,
+# second follow-up). At the top level: `required`, `properties`, and
+# `type` when it is "object". Inside a property: `type`, when it is one of
+# _JSON_TYPES. Annotations assert nothing, so they are exempt. Every other
+# keyword or type name is a rule the caller wrote and this check did not
+# evaluate: the result is partial and the keyword is named. To widen the
+# subset, implement the keyword and add it here with a test.
+_SCHEMA_ANNOTATIONS = frozenset({
+    "title", "description", "$comment", "examples", "default", "$schema", "$id",
+})
+_TOP_LEVEL_KEYWORDS = frozenset({"required", "properties", "type"})
+_PROPERTY_KEYWORDS = frozenset({"type"})
+
+
+def unimplemented_schema_parts(schema: Mapping[str, Any]) -> list[str]:
+    """Every keyword or type name in `schema` that OutputDomain does not
+    evaluate, by path, in a stable order."""
+    found: list[str] = []
+    for keyword in schema:
+        if keyword not in _TOP_LEVEL_KEYWORDS and keyword not in _SCHEMA_ANNOTATIONS:
+            found.append(str(keyword))
+    if "type" in schema and schema["type"] != "object":
+        found.append(f"type {schema['type']!r}")
+    properties = schema.get("properties", {})
+    if not isinstance(properties, Mapping):
+        return sorted([*found, "properties (not a mapping)"])
+    for name, spec in properties.items():
+        where = f"properties.{name}"
+        if not isinstance(spec, Mapping):
+            found.append(f"{where} (not a mapping)")
+            continue
+        for keyword in spec:
+            if keyword not in _PROPERTY_KEYWORDS and keyword not in _SCHEMA_ANNOTATIONS:
+                found.append(f"{where}.{keyword}")
+        declared = spec.get("type")
+        if "type" in spec and not (isinstance(declared, str) and declared in _JSON_TYPES):
+            found.append(f"{where}.type {declared!r}")
+    return sorted(found)
+
 
 class OutputDomain(CheckBase):
     """Length bounds, required/forbidden sections, and a minimal
     JSON-schema subset (`required` + `properties.<name>.type`) when the
-    output is structured. Constructor rules merge with per-call
+    output is structured. A schema that uses anything outside that subset
+    (maximum, enum, additionalProperties, an unknown type name, ...) gives
+    a partial result naming what was not evaluated. Constructor rules merge with per-call
     context["domain_rules"] (context wins on conflicts)."""
 
     name = "output_domain"
@@ -115,6 +156,12 @@ class OutputDomain(CheckBase):
                     )
             else:
                 gaps.append("json_schema needs a JSON string or a mapping")
+            unimplemented = unimplemented_schema_parts(schema)
+            if unimplemented:
+                gaps.append(
+                    "json_schema parts this check does not implement were not "
+                    "evaluated: " + ", ".join(unimplemented)
+                )
 
         if configured == 0:
             return self.skip("no domain rules configured")
@@ -160,8 +207,12 @@ class OutputDomain(CheckBase):
         for field in schema.get("required", ()):
             if field not in data:
                 found.append(f"json_schema: required property missing: {field!r}")
-        for field, spec in schema.get("properties", {}).items():
-            expected = _JSON_TYPES.get(spec.get("type", ""))
+        properties = schema.get("properties", {})
+        if not isinstance(properties, Mapping):
+            return found  # named as a gap by unimplemented_schema_parts
+        for field, spec in properties.items():
+            declared = spec.get("type", "") if isinstance(spec, Mapping) else ""
+            expected = _JSON_TYPES.get(declared) if isinstance(declared, str) else None
             if field in data and expected is not None:
                 value = data[field]
                 ok = isinstance(value, expected)

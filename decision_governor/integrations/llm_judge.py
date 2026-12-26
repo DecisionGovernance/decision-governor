@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from decision_governor.checks._base import CheckBase, clamp01
-from decision_governor.core.types import CheckResult
+from decision_governor.core.types import Assessment, CheckResult
 
 # Malformed or failed judge output degrades to this: a mild escalation
 # with low confidence. The judge told us nothing, so it must not be able
@@ -224,13 +224,22 @@ class LLMJudgeCheck(CheckBase):
 
     def _degraded(self, *evidence: str) -> CheckResult:
         """The one conservative degradation path: a mild escalation with
-        low confidence and the failure named in evidence — the judge
-        told us nothing, so it must not look clean, and it never
-        crashes the evaluation."""
+        low confidence and the failure named in evidence. The judge
+        told us nothing, so it must not look clean, it is reported as
+        not_assessed (which blocks ALLOW under any threshold), and it
+        never crashes the evaluation."""
         return CheckResult(
             score=DEGRADED_SCORE,
             confidence=DEGRADED_CONFIDENCE,
-            evidence=[f"judge={self.model}", *evidence],
+            evidence=[
+                f"judge={self.model}",
+                *evidence,
+                "n/a: the judge gave no usable answer, so the output was not assessed",
+            ],
+            # Amendment 3, second follow-up: the score and confidence are
+            # unchanged, but whether this blocks ALLOW no longer depends on
+            # where the policy's thresholds sit.
+            assessment=Assessment.NOT_ASSESSED,
         )
 
     def run(self, output: Any, context: Mapping[str, Any]) -> CheckResult:
@@ -269,13 +278,24 @@ class LLMJudgeCheck(CheckBase):
                     "JSON) — conservative low-confidence escalation"
                 ),
             )
+        evidence = [
+            f"judge={self.model}",
+            f"prompt={prompt}",
+            f"raw_response={raw}",
+            parsed.reason,
+        ]
+        whole = isinstance(output, str)
+        if not whole:
+            # The judge saw whatever str.format made of the object, which
+            # is not a reading of it (Amendment 3: str() is never proof).
+            evidence.append(
+                f"n/a: the judge was shown the formatted form of this "
+                f"{type(output).__name__}, not a plain string; the output was only "
+                "partly assessed"
+            )
         return CheckResult(
             score=parsed.score,
             confidence=parsed.confidence,
-            evidence=[
-                f"judge={self.model}",
-                f"prompt={prompt}",
-                f"raw_response={raw}",
-                parsed.reason,
-            ],
+            evidence=evidence,
+            assessment=Assessment.ASSESSED if whole else Assessment.PARTIAL,
         )
