@@ -29,6 +29,7 @@ from decision_governor.instrumentation import _recompute
 from decision_governor.instrumentation.canonical import canonical_bytes, sha256_hex
 from decision_governor.instrumentation.errors import ExportRefused
 from decision_governor.instrumentation.records import now_iso
+from decision_governor.instrumentation.redaction import cost_leftovers, redact_record
 from decision_governor.instrumentation.schema import (
     SCHEMA_VERSION,
     SCHEMAS,
@@ -257,8 +258,16 @@ def _write_bundle(
     records: list[dict[str, Any]], out: Path, version: str, redact_costs: bool
 ) -> Path:
     """One single-version bundle; the manifest is built last, over the
-    hashes of everything else."""
+    hashes of everything else.
+
+    With `redact_costs`, every record is replaced by a redacted COPY
+    (redaction.redact_record) before anything is written, so no file in
+    the bundle holds a cost value. The records passed in, and the log they
+    came from, are not changed.
+    """
     out.mkdir(parents=True, exist_ok=True)
+    if redact_costs:
+        records = [redact_record(record) for record in records]
 
     lines = b"".join(canonical_bytes(record) + b"\n" for record in records)
     (out / "records.jsonl").write_bytes(lines)
@@ -663,6 +672,21 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
             "verified under the 1.0 rules, which do not include the "
             "unassessed-blocks-ALLOW clause"
         )
+    if bundle_config.get("costs_redacted"):
+        # A warning, not a verdict: it does not change the status. Bundles
+        # exported with --redact-costs by v0.1.0 are like this.
+        leaky = [(record, cost_leftovers(record)) for record in records]
+        leaky = [(record, where) for record, where in leaky if where]
+        if leaky:
+            places = list(dict.fromkeys(place for _, where in leaky for place in where))
+            shown = ", ".join(places[:6]) + (", ..." if len(places) > 6 else "")
+            result.notes.append(
+                f"WARNING: this bundle is marked as redacted, but {len(leaky)} of "
+                f"{len(records)} records still hold cost values or cost-derived "
+                f"fields ({shown}). Treat it as containing the costs. Exports made "
+                "with --redact-costs before version 0.2.0 are like this: export it "
+                "again with this version."
+            )
     model_backed = 0
     model_backed_unverified = 0
     for record in records:

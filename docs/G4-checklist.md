@@ -128,6 +128,25 @@ applied to a temporary copy; 24 were caught on the first run, the one
 survivor (the no-assessed-deterministic ceiling inside the floor) got a
 test, and was then caught.
 
-Open, found here and not fixed: `--redact-costs` (the flag in the export
-line of the deliverables above) removes cost values from `config.json`
-only. The records still carry them.
+Found here: `--redact-costs` (the flag in the export line of the
+deliverables above) removed cost values from `config.json` only. The
+records still carried them, so the G-4 deliverable "config.json
+(--redact-costs flag)" was met as written and did not do what its name
+says.
+
+## Addendum, December 26, 2026: redacted exports hold no costs
+
+Resolution of the finding above. With `--redact-costs`, each record is
+copied and redacted by allowlist before the bundle is written; the log is
+not changed. `tests/test_redaction.py` (29 tests) exports with costs
+7777.25 and 3.125 and searches every file in the bundle for them and for
+every value derived from them. Verify warns, without changing its status,
+when a bundle marked as redacted still holds costs. Redacted bundles made
+by v0.1.0 contain the costs and are to be exported again (CHANGELOG,
+Security). No record schema change was needed.
+
+Gate evidence (December 26, 2026): full suite 615 passed, ruff clean, mypy
+clean, coverage 95%. 17 mutations of the redaction paths were applied to a
+temporary copy; 13 were caught on the first run, and the 4 survivors (scale
+path, derived values in evidence, a price inside a kept text field, a
+signed number) each got a test and were then caught.

@@ -33,7 +33,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     exp.add_argument("--to", dest="to_ts", default=None, help="ISO upper bound")
     exp.add_argument(
         "--redact-costs", action="store_true",
-        help="ship cost names but not values",
+        help="write an export with no cost values: cost names stay, and every "
+             "cost, cost-derived number and priced text is removed from the "
+             "exported copy of each record (the log is not changed)",
     )
     exp.add_argument(
         "--replace", action="store_true",

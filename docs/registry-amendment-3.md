@@ -401,8 +401,12 @@ and in `docs/G4-checklist.md` because it changes a G-4 acceptance line.
 - The hashes are not signatures. A re-sealed bundle proves that its stored
   fields are consistent with the decision rules, as far as they can be
   re-run, and nothing about who wrote it.
-- `--redact-costs` removes cost values from `config.json` only; the records
-  still carry them. Found during the audit verify change and not fixed.
+- `--redact-costs` removed cost values from `config.json` only; the records
+  still carried them. Found during the audit verify change and fixed the same
+  day: a redacted export now holds no cost value in any file (CHANGELOG,
+  Security). What remains: a score beside its verdict still hints at the
+  range of a cost, and redacted exports made before the fix contain the
+  costs and must be exported again.
 
 ### Migration note
 
