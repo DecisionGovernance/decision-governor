@@ -468,10 +468,12 @@ def _logged_scale(tmp_path, name="a.db"):
     return sink, verdict
 
 
-def test_records_carry_the_assessment_under_schema_1_1(tmp_path):
+def test_records_carry_the_assessment_under_the_current_schema(tmp_path):
+    # Was ..._under_schema_1_1. Amendment 4 made the current schema 1.2; the
+    # assessment field is carried as before.
     sink, verdict = _logged_scale(tmp_path)
     record = sink.read(verdict.record_id)
-    assert record["schema_version"] == "1.1"
+    assert record["schema_version"] == "1.2"
     by_name = {c["name"]: c["assessment"] for c in record["checks"]}
     assert by_name == {"output_domain": "not_assessed", "pii_leak": "assessed"}
     assert record["decided_by"] == "not_assessed"
@@ -640,20 +642,20 @@ def test_a_mixed_version_log_exports_one_bundle_per_schema_version(tmp_path, cap
     gov.evaluate("Another clean synthetic sentence.", {"gate": "g"})
 
     bundles = audit_module.export_all(sink, tmp_path / "out")
-    assert sorted(bundles) == ["1.0", "1.1"]
+    assert sorted(bundles) == ["1.0", "1.2"]
     counts = {}
     for version, path in bundles.items():
         result = verify(path)
         assert result.passed, result.report
         counts[version] = result.record_count
-    assert counts == {"1.0": 4, "1.1": 2}
+    assert counts == {"1.0": 4, "1.2": 2}
 
     # The CLI says so, and verifies every bundle under the directory.
     out_dir = tmp_path / "cli-out"
     assert cli_main(["audit", "export", "--db", str(db), "-o", str(out_dir)]) == 0
     printed = capsys.readouterr().out
     assert "one bundle per schema version" in printed
-    assert "1.0" in printed and "1.1" in printed
+    assert "1.0" in printed and "1.2" in printed
     assert cli_main(["audit", "verify", str(out_dir)]) == 0
     printed = capsys.readouterr().out
     assert printed.count("PASS") == 2 and "carry no assessment data" in printed

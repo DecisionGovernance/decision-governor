@@ -672,6 +672,15 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
             "verified under the 1.0 rules, which do not include the "
             "unassessed-blocks-ALLOW clause"
         )
+    if bundle_version in _recompute.PRODUCT_RULE_VERSIONS:
+        # Amendment 4: these verdicts were decided with the confidence as a
+        # factor of the risk and with no minimum confidence. They are
+        # recomputed that way, and the report says so.
+        result.notes.append(
+            f"schema {bundle_version} bundle: {len(records)} records were decided "
+            "with risk as score times confidence and no minimum confidence; "
+            "verified under that rule"
+        )
     if bundle_config.get("costs_redacted"):
         # A warning, not a verdict: it does not change the status. Bundles
         # exported with --redact-costs by v0.1.0 are like this.
@@ -694,6 +703,13 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
             record, _record_config(record, bundle_config)
         )
         learned = sum(1 for check in record["checks"] if not check["deterministic"])
+        # Amendment 4: the record must name exactly the checks below its
+        # minimum confidence. Checked whatever the policy, from the stored
+        # confidences alone.
+        low_fields: dict[str, tuple[Any, Any]] = {}
+        stored_low = record.get("risk", {}).get("low_confidence")
+        if derived["low_confidence"] is not None and stored_low != derived["low_confidence"]:
+            low_fields["low_confidence"] = (stored_low, derived["low_confidence"])
         if derived["coverage"] != "full":
             # Costs redacted, or a policy this verifier cannot re-judge. The
             # verdict is NOT recomputed. What the stored fields still allow
@@ -705,7 +721,7 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
             model_backed_unverified += learned
             floor = derived["floor"]
             allowed = derived["decided_by_allowed"]
-            partial_fields: dict[str, tuple[Any, Any]] = {}
+            partial_fields: dict[str, tuple[Any, Any]] = dict(low_fields)
             if allowed is None:
                 partial_fields["decision"] = (record["decision"], f"{floor} or stricter")
             elif record["decided_by"] not in allowed:
@@ -719,7 +735,7 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
             continue
         model_backed += learned
         result.recomputed += 1
-        fields: dict[str, tuple[Any, Any]] = {}
+        fields: dict[str, tuple[Any, Any]] = dict(low_fields)
         if derived["decision"] is not None and derived["decision"] != record["decision"]:
             fields["decision"] = (record["decision"], derived["decision"])
         if (

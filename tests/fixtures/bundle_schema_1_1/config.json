@@ -1,0 +1,1 @@
+{"abstain_at":0.6,"alpha":0.05,"ceiling_fraction":0.5,"costs":{"abstention":3.0,"err":100.0},"costs_redacted":false,"default_cost":"err","deployment":"default","policy":"ThresholdPolicy","scale_at":0.25,"scale_friction":0.5,"scale_mitigation":0.3}

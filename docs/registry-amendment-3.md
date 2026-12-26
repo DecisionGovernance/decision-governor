@@ -418,14 +418,17 @@ behaviour:
 
 Still open after step 3: a sentence holding two facts is one test; names
 and other personal data the patterns do not recognise are quoted as
-written; the LLM judge stores its prompt, which holds the output unmasked.
+written; the LLM judge stores its prompt, which holds the output unmasked
+(closed by Registry Amendment 4, the same day: the judge's evidence is
+masked).
 
 ### Not in this amendment
 
 - Texts in which only some sentences are recognised as claims (step 3).
   Done on December 26, 2026: see "Step 3" above.
 - Low-confidence results (step 4). A deterministic check returning score 1 at
-  confidence 0 still returns ALLOW.
+  confidence 0 still returns ALLOW. Done on December 26, 2026, as Registry
+  Amendment 4 (`docs/registry-amendment-4.md`): it now returns ABSTAIN.
 - Checks that raise (step 9).
 - The adversarial example gate's keyword guard still reads `str(output)`. It
   only ever receives strings from the corpus and is left as it is.

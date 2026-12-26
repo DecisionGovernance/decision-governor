@@ -150,3 +150,14 @@ clean, coverage 95%. 17 mutations of the redaction paths were applied to a
 temporary copy; 13 were caught on the first run, and the 4 survivors (scale
 path, derived values in evidence, a price inside a kept text field, a
 signed number) each got a test and were then caught.
+
+Registry Amendment 4 (December 26, 2026): record schema 1.2. The risk
+block carries `min_confidence` and `low_confidence` (each check below the
+minimum, with its confidence). Verify recomputes 1.0 and 1.1 bundles with
+score times confidence and 1.2 bundles with the score alone, and says which
+in its report; a real 1.1 bundle from commit 169b4ec is kept as a fixture.
+The minimum-confidence clause and the stored list are checked on every 1.2
+record, including INCOMPLETE bundles. Thirteen tests that named 1.1 as the
+current version now name 1.2. Evidence: full suite 981 passed; 29 mutations
+of the new paths applied to a temporary copy, all caught by
+`tests/test_confidence.py`.

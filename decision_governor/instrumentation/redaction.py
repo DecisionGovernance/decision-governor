@@ -49,6 +49,17 @@ def _is_str_map(value: Any) -> bool:
     )
 
 
+def _is_low_confidence_list(value: Any) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(item, Mapping)
+        and set(item) == {"check", "confidence", "min_confidence"}
+        and isinstance(item["check"], str)
+        and _is_number(item["confidence"])
+        and _is_number(item["min_confidence"])
+        for item in value
+    )
+
+
 # name -> the shape a value must have to be kept. `costs` is handled
 # separately: its names are kept and its values nulled.
 SAFE_RISK_FIELDS: dict[str, Any] = {
@@ -65,6 +76,9 @@ SAFE_RISK_FIELDS: dict[str, Any] = {
     "scale_friction": _is_number,
     "ceiling_fraction": _is_number,
     "top_k": _is_number,
+    # Amendment 4. Neither is a cost: the floor check in verify needs both.
+    "min_confidence": _is_number,
+    "low_confidence": _is_low_confidence_list,
 }
 SAFE_CHECK_RISK_FIELDS: dict[str, Any] = {
     "p_raw": _is_number,
@@ -188,8 +202,8 @@ def _split(block: Any, safe: Mapping[str, Any]) -> tuple[dict[str, Any], dict[st
 
 def redact_record(record: Mapping[str, Any]) -> dict[str, Any]:
     """A deep copy of `record` with every cost value, and everything a
-    cost can be worked out from, removed. Works on schema 1.0 and 1.1
-    records alike; the result still validates against its schema."""
+    cost can be worked out from, removed. Works on every schema version
+    alike; the result still validates against its schema."""
     out: dict[str, Any] = copy.deepcopy(dict(record))
     sensitive: set[float] = set()
     dropped_all: list[Any] = []

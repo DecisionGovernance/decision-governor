@@ -350,11 +350,11 @@ def test_case_3_replace_leaves_no_stale_bundle_and_verify_reads_the_new_ones(tmp
     export(sink, out)
     add_new_records(sink)
     bundles = export_all(sink, out, replace=True)
-    assert sorted(bundles) == ["1.0", "1.1"]
-    assert sorted(path.name for path in out.iterdir()) == [INDEX, "schema-1.0", "schema-1.1"]
+    assert sorted(bundles) == ["1.0", "1.2"]
+    assert sorted(path.name for path in out.iterdir()) == [INDEX, "schema-1.0", "schema-1.2"]
     assert all(result.status == "PASS" for result in verify_all(out).values())
     # The tamper the old verify never looked at.
-    edit_records(out / "schema-1.1", set_verdict("allow", "per_check"))
+    edit_records(out / "schema-1.2", set_verdict("allow", "per_check"))
     results = verify_all(out)
     assert any(result.status == "FAIL" for result in results.values())
     assert cli_main(["audit", "verify", str(out)]) == 1
@@ -392,7 +392,7 @@ def test_a_multi_bundle_export_writes_one_index_listing_every_bundle(tmp_path):
     out = multi_export(tmp_path)
     index = json.loads((out / INDEX).read_text(encoding="utf-8"))
     listed = {entry["path"]: entry for entry in index["bundles"]}
-    assert sorted(listed) == ["schema-1.0", "schema-1.1"]
+    assert sorted(listed) == ["schema-1.0", "schema-1.2"]
     for name, entry in listed.items():
         manifest = json.loads((out / name / "manifest.json").read_text(encoding="utf-8"))
         assert entry["bundle_sha256"] == manifest["bundle_sha256"]
@@ -403,22 +403,22 @@ def test_a_multi_bundle_export_writes_one_index_listing_every_bundle(tmp_path):
 
 def test_case_4_deleting_one_manifest_fails(tmp_path):
     out = multi_export(tmp_path)
-    (out / "schema-1.1" / "manifest.json").unlink()
-    assert any("schema-1.1" in p for p in all_problems(out))
+    (out / "schema-1.2" / "manifest.json").unlink()
+    assert any("schema-1.2" in p for p in all_problems(out))
     assert cli_main(["audit", "verify", str(out)]) == 1
 
 
 def test_deleting_one_bundle_folder_fails(tmp_path):
     out = multi_export(tmp_path)
-    shutil.rmtree(out / "schema-1.1")
-    assert any("schema-1.1" in p and "missing" in p for p in all_problems(out))
+    shutil.rmtree(out / "schema-1.2")
+    assert any("schema-1.2" in p and "missing" in p for p in all_problems(out))
     assert cli_main(["audit", "verify", str(out)]) == 1
 
 
 def test_deleting_the_index_together_with_one_bundle_fails(tmp_path):
     out = multi_export(tmp_path)
     (out / INDEX).unlink()
-    shutil.rmtree(out / "schema-1.1")
+    shutil.rmtree(out / "schema-1.2")
     assert any(INDEX in p and "missing" in p for p in all_problems(out))
     assert cli_main(["audit", "verify", str(out)]) == 1
 
@@ -431,28 +431,28 @@ def test_deleting_only_the_index_fails(tmp_path):
 
 def test_an_unlisted_bundle_folder_fails(tmp_path):
     out = multi_export(tmp_path)
-    shutil.copytree(out / "schema-1.1", out / "schema-9.9")
+    shutil.copytree(out / "schema-1.2", out / "schema-9.9")
     assert any("schema-9.9" in p and "not listed" in p for p in all_problems(out))
     shutil.rmtree(out / "schema-9.9")
-    shutil.copytree(out / "schema-1.1", out / "copy-of-bundle")
+    shutil.copytree(out / "schema-1.2", out / "copy-of-bundle")
     assert any("copy-of-bundle" in p and "not listed" in p for p in all_problems(out))
 
 
 def test_an_indexed_bundle_swapped_for_another_fails(tmp_path):
     out = multi_export(tmp_path)
-    edit_records(out / "schema-1.1", lambda record: record.update(gate="other"))
-    assert any("schema-1.1" in p and "bundles.json" in p for p in all_problems(out))
+    edit_records(out / "schema-1.2", lambda record: record.update(gate="other"))
+    assert any("schema-1.2" in p and "bundles.json" in p for p in all_problems(out))
 
 
 def test_each_bundle_of_a_multi_bundle_export_with_no_records_is_incomplete(tmp_path):
     out = multi_export(tmp_path)
-    bundle = out / "schema-1.1"
+    bundle = out / "schema-1.2"
     (bundle / "records.jsonl").write_bytes(b"")
     (bundle / "pins.json").write_bytes(canonical_bytes({}))
     reseal(bundle)
     index = json.loads((out / INDEX).read_text(encoding="utf-8"))
     for entry in index["bundles"]:
-        if entry["path"] == "schema-1.1":
+        if entry["path"] == "schema-1.2":
             manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
             entry["bundle_sha256"] = manifest["bundle_sha256"]
             entry["record_count"] = 0
@@ -541,7 +541,7 @@ def test_replace_swaps_in_a_complete_new_export(tmp_path):
     out = multi_export(tmp_path)
     gov = logged(tmp_path, ThresholdPolicy(), Fixed("det", True, 0.0), name="other.db")
     gov.evaluate("out", {"gate": "g"})
-    export(gov.log, out, replace=True)   # now a single 1.1 bundle
+    export(gov.log, out, replace=True)   # now a single 1.2 bundle
     assert sorted(path.name for path in out.iterdir()) == [
         "config.json", "manifest.json", "pins.json", "records.jsonl", "schema.json",
     ]

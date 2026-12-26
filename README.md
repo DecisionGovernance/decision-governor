@@ -172,7 +172,7 @@ Most guardrails return a score and leave the decision to you. Decision Governor 
 
 ```console
 $ governor audit export --db decisions.db -o q3_bundle
-bundle written to q3_bundle (schema 1.1)
+bundle written to q3_bundle (schema 1.2)
 $ governor audit verify q3_bundle
 1847 records · 1847 deterministic verdicts recomputed · 0 mismatches
 pins: pii_leak, protected_attribute_leak
@@ -205,7 +205,9 @@ Three shipped checks are narrower than that, and say so in their results:
 - The optional LLM judge returns `not_assessed` whenever it gave no usable answer (an outage, a timeout, a malformed reply), and `partial` for any output that is not a plain string, because it was shown only the formatted form of the object.
 - One helper does not follow the rule: the keyword guard inside the adversarial example gate (`decision_governor/adversarial/example.py`) reads `str(output)` and reports `assessed`. It is only ever given strings from the bundled corpus.
 
-This promise covers the shipped checks. A custom check vouches for itself: `assessment` defaults to `assessed`, so a check you write that returns a clean result without inspecting its input still supports `ALLOW`. Return `self.skip(reason)`, or set `assessment="not_assessed"`, whenever your check did not look. Two further gaps are open and tracked: a check that raises ends the evaluation with an exception, and a result at very low confidence is not yet treated as unassessed.
+This promise covers the shipped checks. A custom check vouches for itself: `assessment` defaults to `assessed`, so a check you write that returns a clean result without inspecting its input still supports `ALLOW`. Return `self.skip(reason)`, or set `assessment="not_assessed"`, whenever your check did not look. One further gap is open and tracked: a check that raises ends the evaluation with an exception.
+
+**What a check's confidence does.** Risk is the score alone. The confidence is never multiplied into it, so a less certain result is never judged safer. The policy declares a minimum confidence (`min_confidence`, 0.8 by default, set on `ThresholdPolicy` or `CVaRPolicy`); when any check in the gate, deterministic or learned, reports less, `ALLOW` becomes `SCALE`, and the record names the check, its confidence and the minimum. The probabilities the checks report are not calibrated: 0.8 is a policy choice, not a measured optimum, and `docs/registry-amendment-4.md` says how it was chosen. For `style_drift`, whose confidence is the number of writing samples divided by the five it asks for, this means at least four samples before a gate holding it can return `ALLOW`. `claims_supported` reports the lowest probability the NLI model gave across the sentences it tested. An LLM judge that gave no usable answer reports score 0 and `not_assessed`, so its gate returns `SCALE` at least; before version 0.2.0 some policies returned `ABSTAIN` there. The judge's stored prompt and reply are masked like other evidence.
 
 ## What's in the box
 

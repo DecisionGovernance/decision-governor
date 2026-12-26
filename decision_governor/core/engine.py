@@ -18,7 +18,12 @@ from decision_governor.core.errors import (
     NoLogConfigured,
     UnknownCheck,
 )
-from decision_governor.core.policy import Policy, ThresholdPolicy
+from decision_governor.core.policy import (
+    DEFAULT_MIN_CONFIDENCE,
+    Policy,
+    ThresholdPolicy,
+    checked_min_confidence,
+)
 from decision_governor.core.results import CheckRecord, GateResult, Verdict
 from decision_governor.core.types import Assessment, Check, Decision
 
@@ -45,6 +50,15 @@ def _has_unassessed(records: Sequence[CheckRecord]) -> bool:
         r.result.assessment in (Assessment.PARTIAL, Assessment.NOT_ASSESSED)
         for r in records
     )
+
+
+def _min_confidence(policy: Any) -> float:
+    """The minimum the policy declares, or the default when it declares
+    none. Read at every evaluation, so it is the value in force."""
+    declared = getattr(policy, "min_confidence", None)
+    if declared is None:
+        return DEFAULT_MIN_CONFIDENCE
+    return checked_min_confidence(declared)
 
 
 def _compose(records: Sequence[CheckRecord]) -> Decision:
@@ -116,6 +130,7 @@ class Governor:
             names = sorted(self._registry)
         # Sorted-name order makes order-invariance trivially true.
         selected = [self._registry[name] for name in names]
+        min_confidence = _min_confidence(self.policy)
 
         records: list[CheckRecord] = []
         for check in selected:
@@ -175,7 +190,8 @@ class Governor:
                             f"({checks_count} checks, {assumption})"
                         )
         # decided_by (Sunday Review 1 clarification, extended by Registry
-        # Amendment 3 to four values): which mechanism was DECISIVE, most
+        # Amendment 3 to four values and by Amendment 4 to five): which
+        # mechanism was DECISIVE, most
         # structural first when several bind at the final severity —
         # ceiling > aggregate > per_check, where "ceiling" means the
         # engine's SCALE cap when no deterministic check ASSESSED the
@@ -203,6 +219,18 @@ class Governor:
             decision = Decision.SCALE
             decided_by = "not_assessed"
 
+        # Amendment 4, the fifth composition clause: a check that is less
+        # sure than the policy requires cannot be beside an ALLOW, whether
+        # it is deterministic or learned. Like the clause above it only
+        # raises ALLOW to SCALE, and decided_by names it only when it is
+        # what changed the verdict; the record lists every such check
+        # whatever the verdict.
+        if decision is Decision.ALLOW and any(
+            r.result.confidence < min_confidence for r in records
+        ):
+            decision = Decision.SCALE
+            decided_by = "low_confidence"
+
         verdict = Verdict(
             record_id=str(uuid.uuid4()),
             decision=decision,
@@ -211,6 +239,7 @@ class Governor:
             scale_path=scale_path if decision is Decision.SCALE else None,
             aggregate_reason=aggregate_reason,
             decided_by=decided_by,
+            min_confidence=min_confidence,
         )
         if self.log is not None:
             # Loud, but not lossy: the verdict is fully formed before the

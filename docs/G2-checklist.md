@@ -111,3 +111,12 @@ clean. The worked example reproduces the hand-calculated values to the
 last decimal — "risk mathematics, not vibes" is now checkable by anyone
 with a calculator. Card G-2 complete; G-3 checks can map into cost_map
 and G-5 gets its stress-test target.
+
+Registry Amendment 4 (December 26, 2026): `CVaRPolicy.judge`,
+`judge_gate` and `expected_loss` use the score alone; the confidence is no
+longer a factor of p. The worked example's verdict table rows 1 and 2 were
+recomputed by hand (p 0.036 to 0.04, cvar_allow 72.0 to 80.0, cost_scale
+23.1 to 25.5 and 46.6 to 49.0); both verdicts are unchanged, and the fixture
+test reproduces the new values. `test_bernoulli_cvar_closed_form_and_expected_loss`
+changed with it (15 to 30). No cost, weight or threshold changed. Full suite
+981 passed.

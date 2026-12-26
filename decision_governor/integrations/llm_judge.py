@@ -14,10 +14,12 @@ being treated as learned. Two rules are stated in code, not docs:
 
 Operational rules with the same status: temperature is 0 always (a judge
 whose verdicts vary run-to-run is unauditable); the model's response is
-parsed DEFENSIVELY (malformed output degrades to a conservative
-low-confidence escalation, never a crash); and the full prompt plus raw
-response go into evidence, so the audit bundle shows exactly what the
-judge was asked and what it said — reasoning, not a black box.
+parsed DEFENSIVELY (malformed output degrades to a not-assessed result,
+never a crash); and the prompt plus raw response go into evidence, so the
+audit bundle shows what the judge was asked and what it said. Evidence is
+stored in the log, so every line is masked first (Amendment 4): what the
+pii_leak patterns match, the judge's own `mask_terms` and
+context["custom_terms"]. The provider receives the original prompt.
 
 Provider SDKs (`openai`, `anthropic`) are imported lazily inside the
 adapters, never at module top: the base install must survive without
@@ -29,19 +31,22 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from decision_governor.checks._base import CheckBase, clamp01
+from decision_governor.checks.pii import mask_text
 from decision_governor.core.types import Assessment, CheckResult
 
-# Malformed or failed judge output degrades to this: a mild escalation
-# with low confidence. The judge told us nothing, so it must not be able
-# to look clean — and, being non-deterministic, it cannot authorize
-# anything either way.
-DEGRADED_SCORE = 1.0
-DEGRADED_CONFIDENCE = 0.3
+# Malformed or failed judge output degrades to this, reported as
+# not_assessed. The judge told us nothing: that is not evidence of a
+# violation (score 0), it is no confidence in anything (confidence 0), and
+# not_assessed is what keeps the gate from ALLOW, under any policy.
+# Amendment 4 changed these from 1.0 and 0.3: with risk as the score alone,
+# 1.0 would return ABSTAIN for every gated action during an outage.
+DEGRADED_SCORE = 0.0
+DEGRADED_CONFIDENCE = 0.0
 
 _KNOWN_FLOATING = frozenset({"latest", "stable", "default", "auto"})
 # A pin is a dated version suffix (20241022 / 2024-10-22) or a content
@@ -175,6 +180,25 @@ def parse_constrained(raw: str) -> _JudgeVerdict | None:
     return _JudgeVerdict(score, confidence, str(obj.get("reason", "")))
 
 
+def _terms_of(context: Mapping[str, Any]) -> list[str]:
+    terms = context.get("custom_terms", ()) if isinstance(context, Mapping) else ()
+    if isinstance(terms, str):
+        return [terms]
+    try:
+        return [term for term in terms if isinstance(term, str)]
+    except TypeError:
+        return []
+
+
+def _quoted_from(raw: str, shown: str) -> bool:
+    """Is the JSON object parse_constrained reads out of `raw` present,
+    character for character or with only its whitespace changed, in the
+    output as the prompt showed it?"""
+    start, end = raw.find("{"), raw.rfind("}")
+    candidate = "".join(raw[start : end + 1].split())
+    return bool(candidate) and candidate in "".join(shown.split())
+
+
 class LLMJudgeCheck(CheckBase):
     """A learned judge under the standard Check protocol.
 
@@ -188,6 +212,7 @@ class LLMJudgeCheck(CheckBase):
         provider: Provider,
         model: str,
         prompt_template: str,
+        mask_terms: Sequence[str] = (),
     ) -> None:
         if is_floating_alias(model):
             raise ValueError(
@@ -201,6 +226,9 @@ class LLMJudgeCheck(CheckBase):
         self.provider = provider
         self.model = model
         self.template = prompt_template
+        # The caller's own sensitive strings, masked in the evidence beside
+        # what the pii_leak patterns match. Give the terms given to PIILeak.
+        self._mask_terms = tuple(mask_terms)
 
     # HARDCODED. Not a parameter, not an assignable attribute: a
     # read-only property means no caller — constructor or after — can
@@ -222,27 +250,24 @@ class LLMJudgeCheck(CheckBase):
             ).hexdigest(),
         }
 
-    def _degraded(self, *evidence: str) -> CheckResult:
-        """The one conservative degradation path: a mild escalation with
-        low confidence and the failure named in evidence. The judge
-        told us nothing, so it must not look clean, it is reported as
-        not_assessed (which blocks ALLOW under any threshold), and it
-        never crashes the evaluation."""
+    def _degraded(self, terms: Sequence[str], *evidence: str) -> CheckResult:
+        """The one degradation path: no violation claimed, no confidence,
+        the failure named in evidence, and the result reported as
+        not_assessed, which blocks ALLOW under any policy. The gate is
+        then SCALE at least. It never crashes the evaluation."""
         return CheckResult(
             score=DEGRADED_SCORE,
             confidence=DEGRADED_CONFIDENCE,
             evidence=[
                 f"judge={self.model}",
-                *evidence,
+                *(mask_text(line, terms) for line in evidence),
                 "n/a: the judge gave no usable answer, so the output was not assessed",
             ],
-            # Amendment 3, second follow-up: the score and confidence are
-            # unchanged, but whether this blocks ALLOW no longer depends on
-            # where the policy's thresholds sit.
             assessment=Assessment.NOT_ASSESSED,
         )
 
     def run(self, output: Any, context: Mapping[str, Any]) -> CheckResult:
+        terms = [*self._mask_terms, *_terms_of(context)]
         try:
             prompt = self.template.format(output=output, **context)
         except (AttributeError, IndexError, KeyError, ValueError) as exc:
@@ -251,38 +276,53 @@ class LLMJudgeCheck(CheckBase):
             # braces) must reach the same degradation path as every
             # other judge failure, not crash before a verdict exists.
             return self._degraded(
+                terms,
                 f"prompt_template={self.template}",
                 (
-                    f"template rendering failed ({type(exc).__name__}: {exc}) — "
-                    "conservative low-confidence escalation; escape literal braces "
-                    "as {{ }} and ensure every placeholder exists in the context"
+                    f"template rendering failed ({type(exc).__name__}: {exc}); "
+                    "escape literal braces as {{ }} and ensure every placeholder "
+                    "exists in the context"
                 ),
             )
+        try:
+            # The output as a template shows it, for the quoted-verdict test
+            # below. A template that never shows the output cannot be quoted.
+            shown = format(output)
+        except Exception:  # noqa: BLE001 - an unformattable output is simply not compared
+            shown = ""
         try:
             raw = self.provider.complete(prompt, self.model, temperature=0.0)
         except Exception as exc:  # noqa: BLE001 — a judge outage must degrade, not crash
             return self._degraded(
+                terms,
                 f"prompt={prompt}",
-                (
-                    f"provider call failed ({type(exc).__name__}: {exc}) — "
-                    "conservative low-confidence escalation, judge unavailable"
-                ),
+                f"provider call failed ({type(exc).__name__}: {exc}); judge unavailable",
             )
         parsed = parse_constrained(raw)
         if parsed is None:
             return self._degraded(
+                terms,
                 f"prompt={prompt}",
                 f"raw_response={raw}",
-                (
-                    "malformed judge output (no valid {score, confidence, reason} "
-                    "JSON) — conservative low-confidence escalation"
-                ),
+                "malformed judge output (no valid {score, confidence, reason} JSON)",
+            )
+        if _quoted_from(raw, shown):
+            # The only verdict object in the reply is text the caller's
+            # output already held: the model quoted it back, it did not
+            # answer. Reading it as the judge's verdict would let an output
+            # write its own clean result.
+            return self._degraded(
+                terms,
+                f"prompt={prompt}",
+                f"raw_response={raw}",
+                "the verdict object in the reply is quoted from the output, "
+                "so it is not read as the judge's answer",
             )
         evidence = [
             f"judge={self.model}",
-            f"prompt={prompt}",
-            f"raw_response={raw}",
-            parsed.reason,
+            mask_text(f"prompt={prompt}", terms),
+            mask_text(f"raw_response={raw}", terms),
+            mask_text(parsed.reason, terms),
         ]
         whole = isinstance(output, str)
         if not whole:

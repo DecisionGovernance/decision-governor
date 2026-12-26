@@ -379,8 +379,11 @@ def normalize_facts(facts: Any) -> list[str]:
 class ClaimsSupported(CheckBase):
     """Every sentence is considered (see the module docstring). Each
     tested sentence is checked for entailment against its top-k nearest
-    facts; the worst one sets the score, and the NLI model's own
-    probability on that deciding sentence sets the confidence.
+    facts; the worst one sets the score. The confidence is the lowest
+    probability the NLI model gave across all tested sentences, whatever
+    their labels (Amendment 4): the check is only as sure as its least
+    sure sentence. It used to be the last sentence's probability when
+    every sentence was entailed, and the deciding sentence's otherwise.
 
     `mask_terms` are the caller's own sensitive strings, masked in the
     evidence beside whatever the pii_leak patterns match and any
@@ -505,7 +508,7 @@ class ClaimsSupported(CheckBase):
 
         evidence: list[str] = []
         worst_score = 0.0
-        deciding_prob = 1.0
+        lowest_prob = 1.0
         candidates = [i for i, part in enumerate(parts) if part.group == TESTED]
         if candidates:
             vectors = self._embed(facts + [parts[i].text for i in candidates])
@@ -527,8 +530,7 @@ class ClaimsSupported(CheckBase):
                     f"'{quote(claim)}' -> {label.upper()} {prob:.2f} "
                     f"(nearest facts: '{quote('; '.join(nearest))}')"
                 )
-                if weighted > worst_score or (worst_score == 0.0 and label == "entailed"):
-                    deciding_prob = prob
+                lowest_prob = min(lowest_prob, prob)
                 worst_score = max(worst_score, weighted)
 
         tested = sum(part.group == TESTED for part in parts)
@@ -558,7 +560,7 @@ class ClaimsSupported(CheckBase):
         complete = whole and not unclassified
         return CheckResult(
             score=clamp01(worst_score),
-            confidence=deciding_prob,
+            confidence=clamp01(lowest_prob),
             evidence=evidence,
             assessment=Assessment.ASSESSED if complete else Assessment.PARTIAL,
         )

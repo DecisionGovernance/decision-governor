@@ -218,7 +218,12 @@ DEGRADED = [
 
 
 @pytest.mark.parametrize("name, make", DEGRADED, ids=[r[0] for r in DEGRADED])
-def test_a_degraded_judge_result_is_not_assessed_with_score_and_confidence_kept(name, make):
+def test_a_degraded_judge_result_is_not_assessed_with_the_degraded_score_and_confidence(
+    name, make
+):
+    # Was ..._with_score_and_confidence_kept, when the two constants were 1.0
+    # and 0.3. Amendment 4 made them 0.0 and 0.0; tests/test_confidence.py
+    # asserts the numbers. The assertions here are unchanged.
     result = make().run("hello there", {})
     assert result.assessment is Assessment.NOT_ASSESSED
     assert (result.score, result.confidence) == (DEGRADED_SCORE, DEGRADED_CONFIDENCE)
@@ -227,8 +232,9 @@ def test_a_degraded_judge_result_is_not_assessed_with_score_and_confidence_kept(
 
 @pytest.mark.parametrize("name, make", DEGRADED, ids=[r[0] for r in DEGRADED])
 def test_a_judge_outage_cannot_allow_under_a_raised_scale_threshold(name, make):
-    # 1.0 x 0.3 = 0.30 is under scale_at 0.35, so the policy alone judges
-    # the degraded result ALLOW. The review's input.
+    # The review's input: 1.0 x 0.3 = 0.30 was under scale_at 0.35, so the
+    # policy alone judged the degraded result ALLOW. Since Amendment 4 the
+    # degraded score is 0, and the policy judges it ALLOW under any threshold.
     policy = ThresholdPolicy(0.35, 0.60)
     verdict = gov_of(PIILeak(), make(), policy=policy).evaluate("hello there", {})
     by_name = {record.name: record for record in verdict.records}

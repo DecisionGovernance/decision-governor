@@ -1,7 +1,8 @@
 # The risk interface, worked by hand
 
 Every number on this page was computed with pencil and calculator before
-the code existed, and the test suite (`tests/test_risk.py`) parses this
+the code existed (rows 1 and 2 of the first table were recomputed by hand
+for Registry Amendment 4), and the test suite (`tests/test_risk.py`) parses this
 page and asserts the implementation reproduces every value exactly. If
 either the docs or the code drifts, CI fails. "Risk mathematics, not
 vibes" is checkable by anyone with a calculator — starting here.
@@ -35,7 +36,7 @@ monotonicity property below provable rather than accidentally true.
 
 The arithmetic, per row:
 
-    p           = score x confidence
+    p           = score
     cvar_allow  = cost_err                 if p >= alpha
                 = (p / alpha) x cost_err   otherwise
     cost_scale  = scale_mitigation x cvar_allow
@@ -44,32 +45,40 @@ The arithmetic, per row:
     ALLOW barred when cvar_allow > ceiling_fraction x cost_err
     verdict     = argmin over surviving candidates, ties to the safer
 
+The confidence is not in the arithmetic. Until Registry Amendment 4
+(2026-12-26) p was score x confidence, so a less certain result was priced
+as a safer one; rows 1 and 2 then read p = 0.036, cvar_allow = 72.0 and
+cost_scale = 23.1 and 46.6, with the same two verdicts. The confidence
+column stays in the table because the policy still reads it, in one place
+only: a check below the policy's `min_confidence` (0.8 by default) cannot
+be beside an ALLOW. Every row here is at or above it.
+
 Read row 1 out loud: with alpha = 0.05, a check reporting even 5%
-violation probability makes the worst-5%-of-outcomes *entirely* loss —
-CVaR refuses to be comforted by the 95%. Here p = 0.036 sits just under
-the tail, so the tail is 72% occupied by loss: cvar_allow =
-(0.036 / 0.05) x 100 = 72.0.
+violation probability makes the worst-5%-of-outcomes *entirely* loss.
+CVaR refuses to be comforted by the 95%. Here p = 0.04 sits just under
+the tail, so the tail is 80% occupied by loss: cvar_allow =
+(0.04 / 0.05) x 100 = 80.0.
 
 <!-- table:verdicts -->
 | row | cost_err | abstention | score | confidence | p     | cvar_allow | allow_barred | cost_scale | cost_abstain | verdict |
 |-----|----------|------------|-------|------------|-------|------------|--------------|------------|--------------|---------|
-| 1   | 100.0    | 3.0        | 0.04  | 0.9        | 0.036 | 72.0       | true         | 23.1       | 3.0          | abstain |
-| 2   | 100.0    | 50.0       | 0.04  | 0.9        | 0.036 | 72.0       | true         | 46.6       | 50.0         | scale   |
+| 1   | 100.0    | 3.0        | 0.04  | 0.9        | 0.04  | 80.0       | true         | 25.5       | 3.0          | abstain |
+| 2   | 100.0    | 50.0       | 0.04  | 0.9        | 0.04  | 80.0       | true         | 49.0       | 50.0         | scale   |
 | 3   | 100.0    | 3.0        | 0.001 | 1.0        | 0.001 | 2.0        | false        | 2.1        | 3.0          | allow   |
 
 Row-by-row, by hand:
 
-- **Row 1** — because `ceiling_fraction = 0.5` and p = 0.036 < alpha =
+- **Row 1**: because `ceiling_fraction = 0.5` and p = 0.04 < alpha =
   0.05, the deontic bar is p > alpha/2 = 0.025. It fires here;
-  equivalently cvar_allow = (0.036/0.05) x 100 = 72.0 > 50, so **ALLOW
+  equivalently cvar_allow = (0.04/0.05) x 100 = 80.0 > 50, so **ALLOW
   is barred by the ceiling** and only SCALE and ABSTAIN get priced.
-  cost_scale = 0.3 x 72.0 + 3.0 x 0.5 = 21.6 + 1.5 = 23.1.
-  argmin(23.1, 3.0) → **ABSTAIN**: with abstention nearly free, refusing
+  cost_scale = 0.3 x 80.0 + 3.0 x 0.5 = 24.0 + 1.5 = 25.5.
+  argmin(25.5, 3.0) → **ABSTAIN**: with abstention nearly free, refusing
   beats a still-risky constrained execution.
-- **Row 2** — same evidence, so the bar fires identically (72.0 > 50);
+- **Row 2**: same evidence, so the bar fires identically (80.0 > 50);
   but abstention now costs 50 (think: a blocked medical-triage answer is
-  genuinely expensive). cost_scale = 21.6 + 50.0 x 0.5 = 21.6 + 25.0 =
-  46.6. argmin(46.6, 50.0) → **SCALE**: the costs, not the evidence,
+  genuinely expensive). cost_scale = 24.0 + 50.0 x 0.5 = 24.0 + 25.0 =
+  49.0. argmin(49.0, 50.0) → **SCALE**: the costs, not the evidence,
   moved the verdict.
 - **Row 3** — p = 0.001 < 0.025, the bar does not fire: cvar_allow =
   (0.001/0.05) x 100 = 2.0 ≤ 50, and all three candidates are priced.
@@ -146,7 +155,7 @@ approximation can under-price the tail. The bound is intentionally
 pessimistic, so gates with more than 12 active checks can receive
 stricter verdicts than independent exact mathematics would produce.
 
-Two deterministic checks, each score 0.001 x confidence 1.0 against a
+Two deterministic checks, each at score 0.001 and confidence 1.0, against a
 100-unit error cost, with alpha = 0.05, abstention = 3,
 `scale_mitigation = 0.3`, and `scale_friction = 0.5`. The latter is a
 concrete 0.5 x 3 = 1.5-unit scale-path friction in this fixture:

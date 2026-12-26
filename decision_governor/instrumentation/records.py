@@ -1,5 +1,5 @@
 """The record builder: verdict + policy internals + context -> the
-schema-v1.0 dict. A pure function, deliberately separated from writing,
+record dict of the current schema. A pure function, deliberately separated from writing,
 so tests can assert record shape without a database.
 
 The context itself never enters the record, only its digest over the
@@ -13,8 +13,8 @@ and evidence can quote the output and the facts:
   every unclassified sentence, with whatever the pii_leak patterns and the
   caller's custom terms match masked first, and nothing else masked.
 - pii_leak quotes only masked matches.
-- An LLM judge check stores the prompt it sent, which holds the output
-  unmasked, and the judge's raw reply.
+- An LLM judge check stores the prompt it sent and the judge's raw reply,
+  masked the same way since Amendment 4.
 - A custom check stores whatever it puts in its evidence.
 """
 from __future__ import annotations
@@ -39,6 +39,7 @@ def policy_config(policy: Any) -> dict[str, Any]:
     for attr in (
         "alpha", "scale_at", "abstain_at", "scale_mitigation",
         "scale_friction", "ceiling_fraction", "default_cost", "top_k",
+        "min_confidence",
     ):
         value = getattr(policy, attr, None)
         if value is not None:
@@ -103,6 +104,18 @@ def build_record(
         and risk_blocks[record.name].get("allow_barred_by_ceiling")
     ]
     risk["allow_barred_by_ceiling"] = barred
+    # Schema 1.2 (Amendment 4): the minimum confidence in force, taken from
+    # the verdict (a policy that declares none was given the default), and
+    # every selected check below it, whatever the verdict was.
+    risk["min_confidence"] = verdict.min_confidence
+    risk["low_confidence"] = [
+        {
+            "check": record.name,
+            "confidence": record.result.confidence,
+            "min_confidence": verdict.min_confidence,
+        }
+        for record in verdict.low_confidence
+    ]
 
     return {
         "schema_version": SCHEMA_VERSION,

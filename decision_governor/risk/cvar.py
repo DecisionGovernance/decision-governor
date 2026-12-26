@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from typing import Any
 
 from decision_governor.core.errors import GovernorError
+from decision_governor.core.policy import DEFAULT_MIN_CONFIDENCE, checked_min_confidence
 from decision_governor.core.results import CheckRecord
 from decision_governor.core.types import CheckResult, Decision
 from decision_governor.risk.costs import CostStructure
@@ -29,10 +30,11 @@ class UnmappedCheck(GovernorError):
 
 
 def expected_loss(result: CheckResult, cost: float) -> float:
-    """score x confidence x cost: the expected loss contribution if the
-    action executes. Score is violation likelihood, confidence weights
-    how much the estimate is worth, cost converts to domain units."""
-    return result.score * result.confidence * cost
+    """score x cost: the expected loss contribution if the action
+    executes. Score is violation likelihood, cost converts to domain
+    units. The confidence is not a factor (Amendment 4): it used to be,
+    and a less certain result then looked cheaper."""
+    return result.score * cost
 
 
 def bernoulli_cvar(p: float, cost: float, alpha: float) -> float:
@@ -116,6 +118,10 @@ class CVaRPolicy:
     to the unadjusted baseline, never below it. The adjustment factor is
     written into context["risk"] (when the context mapping is mutable, as
     the engine's is) so no verdict is influenced by an invisible number.
+
+    min_confidence (Amendment 4): the least confidence a selected check
+    may report and still be beside an ALLOW. The engine applies it; it is
+    not part of any price here, and risk is the score alone.
     """
 
     # Exact enumeration is $2^k$ in active checks. Beyond this limit, use
@@ -133,6 +139,7 @@ class CVaRPolicy:
         scale_friction: float = 0.5,
         ceiling_fraction: float = 0.5,
         rate_provider: RateProvider | None = None,
+        min_confidence: float = DEFAULT_MIN_CONFIDENCE,
     ) -> None:
         if costs is None:
             raise ValueError(
@@ -166,6 +173,7 @@ class CVaRPolicy:
         self.scale_friction = scale_friction
         self.ceiling_fraction = ceiling_fraction
         self.rate_provider = rate_provider
+        self.min_confidence = checked_min_confidence(min_confidence)
 
     def _cost_for(self, check_name: str) -> float:
         cost_name = self.cost_map.get(check_name, self.default_cost)
@@ -186,7 +194,7 @@ class CVaRPolicy:
         self, check_name: str, result: CheckResult, context: Mapping[str, Any]
     ) -> Decision:
         c_err = self._cost_for(check_name)
-        p_raw = result.score * result.confidence
+        p_raw = result.score
         factor = self._adjustment_factor(context)
         p = min(1.0, p_raw * factor)
 
@@ -266,7 +274,7 @@ class CVaRPolicy:
         items: list[tuple[float, float]] = []
         for record in records:
             c_err = self._cost_for(record.name)
-            p = min(1.0, record.result.score * record.result.confidence * factor)
+            p = min(1.0, record.result.score * factor)
             items.append((p, c_err))
 
         cvar_gate, exact = self._aggregate_tail(items)

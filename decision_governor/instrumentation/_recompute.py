@@ -26,12 +26,38 @@ AGGREGATE_EXACT_LIMIT = 12
 # assessment is "assessed", and no check whose assessment is one of these.
 UNASSESSED = ("partial", "not_assessed")
 
+# Registry Amendment 4, reimplemented here from the amendment's text. Records
+# of these versions were decided with risk as score times confidence and
+# with no minimum confidence; they are recomputed that way for ever. Every
+# later version uses the score alone and the stored minimum.
+PRODUCT_RULE_VERSIONS = ("1.0", "1.1")
+
 
 def has_assessment_data(record: Mapping[str, Any]) -> bool:
     """Schema 1.0 records carry no assessment field and are recomputed
     under the 1.0 rules. They are never read as assessed: the clause is
     simply not part of the rules they were decided under."""
     return record.get("schema_version") != "1.0"
+
+
+def uses_score_alone(record: Mapping[str, Any]) -> bool:
+    return record.get("schema_version") not in PRODUCT_RULE_VERSIONS
+
+
+def low_confidence(record: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+    """Every check below the record's stored minimum, in the shape the
+    record stores them. None for a record decided before there was a
+    minimum, or whose minimum is not a usable number."""
+    if not uses_score_alone(record):
+        return None
+    minimum = (record.get("risk") or {}).get("min_confidence")
+    if isinstance(minimum, bool) or not isinstance(minimum, (int, float)):
+        return None
+    return [
+        {"check": c["name"], "confidence": c["confidence"], "min_confidence": minimum}
+        for c in record["checks"]
+        if float(c["confidence"]) < float(minimum)
+    ]
 
 
 def has_assessed_deterministic(checks: Sequence[Mapping[str, Any]]) -> bool:
@@ -43,13 +69,15 @@ def has_unassessed(checks: Sequence[Mapping[str, Any]]) -> bool:
 
 
 def floor_from_stored(
-    checks: Sequence[Mapping[str, Any]], with_assessment: bool
+    checks: Sequence[Mapping[str, Any]], with_assessment: bool,
+    below_minimum: bool = False,
 ) -> tuple[str, str]:
     """(floor, composed) from the STORED per-check decisions.
 
     Used when the per-check decisions cannot be re-judged (costs redacted,
     a policy this verifier does not know). `composed` is the composition
-    of the stored decisions; `floor` adds the assessment rule. Nothing the
+    of the stored decisions; `floor` adds the assessment rule and, when a
+    check is below the record's minimum confidence, that rule. Nothing the
     verifier cannot see (an aggregate) can make a verdict more permissive
     than the floor: an aggregate only tightens. So a stored verdict below
     the floor is wrong whatever the policy was, and a verdict at or above
@@ -67,11 +95,14 @@ def floor_from_stored(
     floor = composed
     if with_assessment and composed == "allow" and has_unassessed(checks):
         floor = "scale"
+    if composed == "allow" and below_minimum:
+        floor = "scale"
     return floor, composed
 
 
 def decided_by_allowed(
     stored: str, floor: str, composed: str, has_det: bool, unassessed: bool,
+    below_minimum: bool = False,
 ) -> tuple[str, ...]:
     """The decided_by values a stored verdict at or above the floor may
     carry, from the engine's order (ceiling > aggregate > per_check, then
@@ -86,6 +117,9 @@ def decided_by_allowed(
         # The clause turned an ALLOW into this SCALE, unless an aggregate
         # had already said SCALE.
         return ("aggregate", "not_assessed")
+    if below_minimum and composed == "allow":
+        # The same, for the minimum-confidence clause, which comes second.
+        return ("aggregate", "low_confidence")
     return ("aggregate", "per_check")
 
 
@@ -196,9 +230,13 @@ def compose(checks: Sequence[Mapping[str, Any]], with_assessment: bool = False) 
     return worst([base, escalation], default=base)
 
 
-def effective_p(check: Mapping[str, Any]) -> float:
-    """score x confidence, times the recorded adjustment factor if any."""
-    p = float(check["score"]) * float(check["confidence"])
+def effective_p(check: Mapping[str, Any], score_alone: bool) -> float:
+    """The score, times the recorded adjustment factor if any. For a record
+    decided under the older rule (schema 1.0 or 1.1) the score is first
+    multiplied by the confidence, as it was when the verdict was written."""
+    p = float(check["score"])
+    if not score_alone:
+        p *= float(check["confidence"])
     risk = check.get("risk") or {}
     factor = float(risk.get("adjustment_factor", 1.0))
     return min(1.0, p * factor)
@@ -216,6 +254,8 @@ def recompute_record(
         v is not None for v in (config.get("costs") or {}).values()
     )
     checks = record["checks"]
+    score_alone = uses_score_alone(record)
+    low = low_confidence(record)
 
     per_check: dict[str, str] = {}
     barred: list[str] = []
@@ -224,7 +264,7 @@ def recompute_record(
     judgeable = True
     reason = ""
     for check in checks:
-        p = effective_p(check)
+        p = effective_p(check, score_alone)
         if policy == "ThresholdPolicy":
             per_check[check["name"]] = judge_threshold(
                 p, float(config["scale_at"]), float(config["abstain_at"])
@@ -296,14 +336,21 @@ def recompute_record(
         final = "scale"
         decided_by = "not_assessed"
 
+    # The fifth clause (Amendment 4): a check below the stored minimum
+    # confidence turns ALLOW into SCALE, and is named as decisive only when
+    # it is what changed the verdict.
+    if final == "allow" and low:
+        final = "scale"
+        decided_by = "low_confidence"
+
     # What can still be said when the verdict was not fully recomputed.
-    floor, composed_stored = floor_from_stored(checks, with_assessment)
+    floor, composed_stored = floor_from_stored(checks, with_assessment, bool(low))
     stored_decision = record.get("decision")
     allowed: tuple[str, ...] | None = None
     if stored_decision in SEVERITY and SEVERITY[stored_decision] >= SEVERITY[floor]:
         allowed = decided_by_allowed(
             stored_decision, floor, composed_stored, has_det,
-            with_assessment and has_unassessed(checks),
+            with_assessment and has_unassessed(checks), bool(low),
         )
 
     return {
@@ -313,6 +360,9 @@ def recompute_record(
         "coverage": "full" if judgeable else "floor",
         "reason": "" if judgeable else reason,
         "floor": floor,
+        # The checks below the stored minimum, recomputed from the stored
+        # confidences; None for a record that has no minimum.
+        "low_confidence": low,
         "decided_by_allowed": allowed,
         "per_check": per_check if judgeable or per_check else None,
         "decision": final if (judgeable or policy == "ThresholdPolicy") else None,

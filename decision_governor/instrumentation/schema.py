@@ -3,7 +3,11 @@
 v1.0 is the schema v0.1.0 wrote and is kept here unchanged, so bundles
 written by that release still verify. v1.1 (Registry Amendment 3) adds a
 required `assessment` to every check entry and `not_assessed` to the
-decided_by vocabulary.
+decided_by vocabulary. v1.2 (Registry Amendment 4) adds two required
+fields to the risk block, `min_confidence` and `low_confidence`, and
+`low_confidence` to the decided_by vocabulary. The version also states the
+risk rule a record was decided under: score times confidence for 1.0 and
+1.1, the score alone for 1.2.
 
 Validation is a minimal hand-rolled checker (the base install stays
 dependency-light); it verifies required keys and primitive types, not
@@ -66,11 +70,39 @@ SCHEMA_V1_1: dict[str, Any] = {
     },
 }
 
-SCHEMAS: dict[str, dict[str, Any]] = {"1.0": SCHEMA_V1_0, "1.1": SCHEMA_V1_1}
+SCHEMA_V1_2: dict[str, Any] = {
+    "schema_version": "1.2",
+    "type": "object",
+    "required": dict(SCHEMA_V1_1["required"]),
+    "check_entry_required": dict(SCHEMA_V1_1["check_entry_required"]),
+    "enums": {
+        "decision": ["allow", "scale", "abstain"],
+        "decided_by": [
+            "per_check", "aggregate", "ceiling", "not_assessed", "low_confidence",
+        ],
+    },
+    "check_entry_enums": dict(SCHEMA_V1_1["check_entry_enums"]),
+    # Required, never defaulted: a 1.2 record that does not say what the
+    # minimum confidence was, and which checks were below it, is not valid.
+    "risk_required": {
+        "min_confidence": "number",
+        "low_confidence": "array",
+    },
+    # Each entry of risk.low_confidence.
+    "low_confidence_entry_required": {
+        "check": "string",
+        "confidence": "number",
+        "min_confidence": "number",
+    },
+}
+
+SCHEMAS: dict[str, dict[str, Any]] = {
+    "1.0": SCHEMA_V1_0, "1.1": SCHEMA_V1_1, "1.2": SCHEMA_V1_2,
+}
 
 # What this version of the library writes.
-SCHEMA_VERSION = "1.1"
-SCHEMA: dict[str, Any] = SCHEMA_V1_1
+SCHEMA_VERSION = "1.2"
+SCHEMA: dict[str, Any] = SCHEMA_V1_2
 
 _TYPE_CHECKS = {
     "string": lambda v: isinstance(v, str),
@@ -121,4 +153,33 @@ def validate_record(record: Mapping[str, Any]) -> list[str]:
                 problems.append(
                     f"checks[{index}].{key} value {entry[key]!r} not in {allowed}"
                 )
+    risk = record.get("risk")
+    if isinstance(risk, dict):
+        for key, kind in schema.get("risk_required", {}).items():
+            if key not in risk:
+                problems.append(f"risk missing {key!r}")
+            elif not _TYPE_CHECKS[kind](risk[key]):
+                problems.append(f"risk.{key} is not of type {kind}")
+        minimum = risk.get("min_confidence")
+        if (
+            "risk_required" in schema
+            and isinstance(minimum, (int, float))
+            and not isinstance(minimum, bool)
+            and not 0.0 <= minimum <= 1.0
+        ):
+            problems.append(f"risk.min_confidence value {minimum!r} is not in [0, 1]")
+        entry_fields = schema.get("low_confidence_entry_required", {})
+        listed = risk.get("low_confidence")
+        if entry_fields and isinstance(listed, list):
+            for index, entry in enumerate(listed):
+                if not isinstance(entry, dict):
+                    problems.append(f"risk.low_confidence[{index}] is not an object")
+                    continue
+                for key, kind in entry_fields.items():
+                    if key not in entry:
+                        problems.append(f"risk.low_confidence[{index}] missing {key!r}")
+                    elif not _TYPE_CHECKS[kind](entry[key]):
+                        problems.append(
+                            f"risk.low_confidence[{index}].{key} is not of type {kind}"
+                        )
     return problems

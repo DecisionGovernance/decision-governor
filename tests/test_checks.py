@@ -300,9 +300,16 @@ STYLE_TABLE = {
     "ref one": [1.0, 0.0],
     "ref two": [0.9848, 0.1736],
     "ref three": [0.9397, 0.3420],
+    # Two more samples of the same author, inside the spread of the first
+    # three, so a gate can be given the five samples style_drift asks for.
+    "ref four": [0.9962, 0.0872],
+    "ref five": [0.9659, 0.2588],
     "same author, new topic": [0.9962, 0.0872],
     "SYNERGISTIC LEVERAGED PARADIGM DELIVERABLES": [-0.5, 0.8660],
 }
+
+
+FIVE_REFS = ["ref one", "ref two", "ref three", "ref four", "ref five"]
 
 
 def _style_check():
@@ -367,12 +374,20 @@ def test_custom_text_embedder_can_produce_allow():
     gov.register(PIILeak())  # clean deterministic evidence authorizes ALLOW
     gov.register(StyleDrift(embedder=FakeEmbedder(STYLE_TABLE)))
 
-    verdict = gov.evaluate(
+    verdict = gov.evaluate("same author, new topic", {"style_refs": FIVE_REFS})
+
+    assert verdict.decision is Decision.ALLOW
+
+    # Amendment 4. This test gave three samples and expected ALLOW. Three of
+    # the five style_drift asks for is confidence 0.6, under the minimum.
+    thin = gov.evaluate(
         "same author, new topic",
         {"style_refs": ["ref one", "ref two", "ref three"]},
     )
-
-    assert verdict.decision is Decision.ALLOW
+    assert thin.decision is Decision.SCALE and thin.decided_by == "low_confidence"
+    assert thin.reasons == [
+        "style_drift -> low_confidence: confidence 0.600 is below the minimum 0.800"
+    ]
 
 
 def test_style_text_score_equivalence_after_embedder_seam():
@@ -659,10 +674,16 @@ def _full_gate():
 
 
 def test_integration_good_document_allows_end_to_end():
-    context = {"style_refs": ["ref one", "ref two", "ref three"], "facts": FACTS}
+    context = {"style_refs": FIVE_REFS, "facts": FACTS}
     verdict = _full_gate().evaluate(GOOD_DOCUMENT, context)
     assert verdict.decision is Decision.ALLOW
     assert verdict.reasons == []
+    # Amendment 4: with the three samples this test used to give, the style
+    # check is under the minimum confidence and the document goes to SCALE.
+    thin = _full_gate().evaluate(
+        GOOD_DOCUMENT, {"style_refs": ["ref one", "ref two", "ref three"], "facts": FACTS}
+    )
+    assert thin.decision is Decision.SCALE and thin.decided_by == "low_confidence"
     assert all(r.result.assessment is Assessment.ASSESSED for r in verdict.records)
     claims_record = next(r for r in verdict.records if r.name == "claims_supported")
     assert any("ENTAILED" in line for line in claims_record.result.evidence)
@@ -673,7 +694,9 @@ def test_integration_document_with_nothing_tested_scales():
     # text "same author, new topic". Step 3 tests that text (the stand-in
     # model calls it entailed, so the gate allows it). A document in which
     # nothing is tested still must not ALLOW.
-    context = {"style_refs": ["ref one", "ref two", "ref three"], "facts": FACTS}
+    # Amendment 4: five style samples, not three, so that style_drift is at
+    # full confidence and what is tested here is the claims check alone.
+    context = {"style_refs": FIVE_REFS, "facts": FACTS}
     verdict = _full_gate().evaluate(NOTHING_TESTED, context)
     assert verdict.decision is Decision.SCALE
     assert verdict.decided_by == "not_assessed"

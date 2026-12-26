@@ -363,10 +363,10 @@ def test_multi_bundle_redacted_export_holds_no_costs_in_either_version(tmp_path,
     out = tmp_path / "out"
     assert cli_main(["audit", "export", "--db", str(db), "-o", str(out), "--redact-costs"]) == 0
     assert sorted(path.name for path in out.iterdir()) == [
-        "bundles.json", "schema-1.0", "schema-1.1",
+        "bundles.json", "schema-1.0", "schema-1.2",
     ]
-    assert_no_costs(out, [r for r in stored if r["schema_version"] == "1.1"])
-    for version in ("1.0", "1.1"):
+    assert_no_costs(out, [r for r in stored if r["schema_version"] == "1.2"])
+    for version in ("1.0", "1.2"):
         for record in records_of(out / f"schema-{version}"):
             assert record["schema_version"] == version
             assert validate_record(record) == []
@@ -386,7 +386,7 @@ def test_multi_bundle_redacted_export_holds_no_costs_in_either_version(tmp_path,
 def test_export_all_redacts_through_the_api_too(tmp_path):
     gov = aggregate_gate(tmp_path)
     bundles = export_all(gov.log, tmp_path / "bundle", redact_costs=True)
-    assert_no_costs(bundles["1.1"], log_records(gov))
+    assert_no_costs(bundles["1.2"], log_records(gov))
 
 
 # --------------------------------- verify warns about a leaky "redacted" bundle

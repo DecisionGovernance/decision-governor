@@ -769,7 +769,9 @@ def _what_was_run(results: Results, date: str) -> list[str]:
     out += [
         (f"- policy: CVaRPolicy, alpha {config['alpha']:g}, costs: {costs}, no default cost, "
         f"scale_mitigation {config['scale_mitigation']:g}, scale_friction "
-        f"{config['scale_friction']:g}, ceiling_fraction {config['ceiling_fraction']:g}"),
+        f"{config['scale_friction']:g}, ceiling_fraction {config['ceiling_fraction']:g}, "
+        f"min_confidence {_policy(config).min_confidence:g} (the library default; the "
+        "benchmark config does not set one)"),
         ("- Set A gate: pii_leak and claims_supported, each text given its own fact source. "
         "off_voice is priced in the config and unused (style_drift is not in the gate)."),
         f"- {HELDOUT_FILE}: locked, not run. Reserved for the v0.2 release.",

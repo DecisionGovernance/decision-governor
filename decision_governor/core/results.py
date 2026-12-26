@@ -33,14 +33,30 @@ class Verdict:
     # Which mechanism was decisive: "per_check" | "aggregate" | "ceiling" |
     # "not_assessed" (ceiling = the engine's no-assessed-deterministic-evidence
     # cap exclusively; not_assessed = Amendment 3's clause, recorded only when
-    # it is what turned an ALLOW into a SCALE).
+    # it is what turned an ALLOW into a SCALE). Amendment 4 adds
+    # "low_confidence", recorded the same way for its own clause.
     decided_by: str = "per_check"
+    # Amendment 4: the minimum confidence this verdict was decided under.
+    # None only for a Verdict built by hand without one.
+    min_confidence: float | None = None
+
+    @property
+    def low_confidence(self) -> tuple[CheckRecord, ...]:
+        """The selected checks whose confidence is below the minimum."""
+        if self.min_confidence is None:
+            return ()
+        return tuple(
+            r for r in self.records if r.result.confidence < self.min_confidence
+        )
 
     @property
     def reasons(self) -> list[str]:
         """Every non-ALLOW check as a human-readable line with its evidence,
-        plus one line per check that did not fully assess the output."""
+        plus one line per check that did not fully assess the output, and
+        one per check the policy judged ALLOW at a confidence below the
+        minimum."""
         lines: list[str] = []
+        low = {r.name for r in self.low_confidence}
         for r in self.records:
             evidence = "; ".join(r.result.evidence) if r.result.evidence else "no evidence"
             if r.decision is Decision.ALLOW:
@@ -54,6 +70,14 @@ class Verdict:
                     # not (fully) inspect the output: say so, or a SCALE
                     # decided by that fact would carry no reason at all.
                     lines.append(f"{r.name} -> {state.value}: {evidence}")
+                if r.name in low:
+                    # Amendment 4: the policy judged this result ALLOW, and
+                    # the check was less sure than the policy requires.
+                    lines.append(
+                        f"{r.name} -> low_confidence: confidence "
+                        f"{r.result.confidence:.3f} is below the minimum "
+                        f"{self.min_confidence:.3f}"
+                    )
                 continue
             lines.append(
                 f"{r.name} -> {r.decision.value} "

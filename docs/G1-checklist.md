@@ -42,3 +42,13 @@ Gate result (July 25, 2026): 16 tests passed, coverage 100% on
 decision_governor/, ruff clean, mypy strict on core/ clean. Card G-1
 complete; G-2 (CVaRPolicy) can swap in behind the Policy protocol
 without engine changes.
+
+Registry Amendment 4 (December 26, 2026): a fifth composition clause.
+ALLOW needs every selected check, deterministic or learned, at or above the
+policy's minimum confidence (`min_confidence`, default 0.8); otherwise the
+least strict verdict is SCALE and `decided_by` is `low_confidence`.
+`ThresholdPolicy` judges the score alone. `Verdict` gained
+`min_confidence`. The existing engine properties were not changed and did
+not fail. New properties in `tests/test_confidence.py`: lowering any
+confidence never gives a more permissive verdict, for one check and for a
+gate. Full suite 981 passed, ruff clean, mypy clean, coverage 95%.

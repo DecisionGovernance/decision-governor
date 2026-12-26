@@ -157,12 +157,16 @@ def run(
 def marginals_from_records(
     records: Sequence[Mapping[str, Any]], policy: CVaRPolicy
 ) -> list[tuple[float, float]]:
-    """Mean per-check (violation prob, cost) across a decision log — the
-    stress test's marginals when no fixtures are supplied."""
+    """Mean per-check (violation prob, cost) across a decision log, the
+    stress test's marginals when no fixtures are supplied.
+
+    The violation probability is the score alone (Amendment 4), for every
+    record whatever its schema version: this estimates a rate, it does not
+    re-verify a verdict. It was score times confidence."""
     sums: dict[str, list[float]] = {}
     for record in records:
         for check in record.get("checks", []):
-            p = float(check["score"]) * float(check["confidence"])
+            p = float(check["score"])
             sums.setdefault(check["name"], []).append(p)
     out: list[tuple[float, float]] = []
     for name, ps in sorted(sums.items()):
@@ -173,7 +177,8 @@ def marginals_from_records(
 def fit_theta(records: Sequence[Mapping[str, Any]], fire_at: float = 0.5) -> tuple[float, str]:
     """Fit Clayton theta from a log via average pairwise Kendall's tau on
     per-check failure indicators, when there are >= N_MIN records; else
-    fall back to the conservative default."""
+    fall back to the conservative default. A check fires on its score
+    alone (Amendment 4); the confidence is not a factor."""
     if len(records) < N_MIN:
         return CLAYTON_DEFAULT_THETA, "conservative_default"
     names = sorted({c["name"] for r in records for c in r.get("checks", [])})
@@ -181,7 +186,7 @@ def fit_theta(records: Sequence[Mapping[str, Any]], fire_at: float = 0.5) -> tup
         return CLAYTON_DEFAULT_THETA, "conservative_default"
     vectors = []
     for r in records:
-        by_name = {c["name"]: float(c["score"]) * float(c["confidence"]) for c in r.get("checks", [])}
+        by_name = {c["name"]: float(c["score"]) for c in r.get("checks", [])}
         vectors.append([1 if by_name.get(n, 0.0) >= fire_at else 0 for n in names])
     taus = []
     for i in range(len(names)):
