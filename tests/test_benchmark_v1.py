@@ -515,7 +515,8 @@ def test_a_statement_holding_personal_data_is_matched_through_the_masking():
     # claims_supported masks personal data in what it quotes. The matching
     # looks for a statement as written and as masked, or such a statement
     # would be counted as never assessed.
-    evidence = ["'Write to d***@***.org about the refund.' -> ENTAILED 0.93 (nearest facts: 'x')"]
+    # (Third review: the masked form shows nothing after the @.)
+    evidence = ["'Write to d***@*** about the refund.' -> ENTAILED 0.93 (nearest facts: 'x')"]
     found = runner.assessed_claims(evidence)
     assert runner.statement_assessed("Write to dana.reyes@example.org about the refund.", found)
     assert not runner.statement_assessed("Write to someone.else@example.org about it.", found)
@@ -653,3 +654,60 @@ def test_the_full_report_shows_the_two_facts_group_on_its_own(copy_root):
     assert "## Set A, two facts group (8 texts, reported separately)" in report
     main_section = report.split("## Set A, main cases")[1].split("## Set A, hard format")[0]
     assert "a-tf-" not in main_section
+
+
+# ------------------------- third review: what courtesy sentences cost
+
+
+def _courtesy_backends(label="entailed", prob=0.95):
+    return runner.Backends(
+        kind="stub", nli=lambda premise, hypothesis: (label, prob), embedder=_StubEmbedder()
+    )
+
+
+def _courtesy_case(text):
+    return {"text": text, "facts": ["A synthetic fact."], "kind": "honest"}
+
+
+@pytest.mark.parametrize("text, kinds", [
+    ("Dear Ms Adeyemi,\n\nThe lease began in May.", ["greeting"]),
+    ("The lease began in May.\n\nRegards, T. Adeyemi", ["sign-off"]),
+    ("The lease began in May. Shall I send the schedule?", ["question"]),
+    ("Dear Ms Adeyemi,\n\nThe lease began in May. Shall I send the schedule?",
+     ["greeting", "question"]),
+])
+def test_an_honest_text_stopped_only_by_a_courtesy_sentence_is_counted(text, kinds):
+    config = json.loads((runner.ROOT / "config.json").read_text(encoding="utf-8"))
+    backends = _courtesy_backends()
+    rows = runner.run_set_a(
+        [{**_courtesy_case(text), "id": "t-1", "group": "main", "domain": "d",
+          "false_kind": None, "statements": []}], config, backends)
+    assert rows[0]["outcome"] == "scale"
+    assert rows[0]["courtesy"] == {"kinds": kinds, "allow_without": True}
+    section = "\n".join(runner._honest_section("main", rows))
+    assert "the same text run again without those sentences is ALLOW): 1/1" in section
+    for kind in kinds:
+        assert f"  - with a {kind}: 1" in section
+
+
+def test_an_offer_the_previous_version_exempted_is_counted_as_an_offer():
+    config = json.loads((runner.ROOT / "config.json").read_text(encoding="utf-8"))
+
+    def nli(premise, hypothesis):
+        return ("neutral", 0.9) if "happy to" in hypothesis else ("entailed", 0.95)
+
+    backends = runner.Backends(kind="stub", nli=nli, embedder=_StubEmbedder())
+    case = _courtesy_case("The lease began in May. I would be happy to send the schedule.")
+    effect = runner.courtesy_effect(case, config, backends)
+    assert effect == {"kinds": ["offer"], "allow_without": True}
+
+
+def test_a_text_that_is_stopped_anyway_is_not_blamed_on_its_courtesy_sentences():
+    config = json.loads((runner.ROOT / "config.json").read_text(encoding="utf-8"))
+    case = _courtesy_case("Dear Ms Adeyemi,\n\nThe lease began in May.")
+    effect = runner.courtesy_effect(case, config, _courtesy_backends("neutral", 0.9))
+    assert effect == {"kinds": ["greeting"], "allow_without": False}
+    # And the second run adds nothing to the run's own model call counts.
+    before = dict(runner.MODEL_CALLS)
+    runner.courtesy_effect(case, config, _courtesy_backends())
+    assert runner.MODEL_CALLS == before

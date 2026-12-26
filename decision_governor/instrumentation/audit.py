@@ -357,7 +357,8 @@ class VerifyResult:
     status is one of:
       PASS        every verdict was fully recomputed and matched
       INCOMPLETE  nothing wrong was found, but at least one verdict was not
-                  fully recomputed, or there were no records to verify
+                  fully recomputed, or there were no records to verify, or
+                  (for an index) it lists no bundles
       FAIL        a problem or a mismatch
     `passed` is True for PASS only.
     """
@@ -384,7 +385,8 @@ class VerifyResult:
         if self.mismatches or self.problems:
             return "FAIL"
         if self.kind == "index":
-            return "PASS"
+            # An index that lists nothing verified nothing: not a PASS.
+            return "PASS" if self.listed else "INCOMPLETE"
         if self.incomplete or self.record_count == 0:
             return "INCOMPLETE"
         return "PASS"
@@ -415,7 +417,14 @@ class VerifyResult:
             lines.extend(self.notes)
             lines.extend(f"not part of the bundle: {name}" for name in self.extras)
             lines.extend(f"PROBLEM: {problem}" for problem in self.problems)
-            lines.append("FAIL" if self.problems else "index ok")
+            if self.problems:
+                lines.append("FAIL")
+            elif not self.listed:
+                lines.append(
+                    f"INCOMPLETE: {INDEX_NAME} lists no bundles, so no verdict was verified"
+                )
+            else:
+                lines.append("index ok")
             return "\n".join(lines)
         lines = [
             (
@@ -874,7 +883,8 @@ def verify_all(path: str | Path) -> dict[str, VerifyResult]:
     A folder with `bundles.json` is a multi-bundle export. Its first
     result is the index's own: it fails if a listed bundle is missing or
     does not match, or if a bundle folder or bundle file is there that the
-    index does not list. A folder that holds bundle folders and no index
+    index does not list, and it is INCOMPLETE when the index lists no
+    bundles at all. A folder that holds bundle folders and no index
     fails, because nothing then says how many bundles there should be.
     """
     root = Path(path)

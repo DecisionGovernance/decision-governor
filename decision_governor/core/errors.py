@@ -48,11 +48,31 @@ class NoLogConfigured(GovernorError):
 
 
 class InvalidPolicy(GovernorError):
-    def __init__(self, policy: object, missing: str = "judge") -> None:
-        super().__init__(
-            f"{type(policy).__name__} does not satisfy the Policy protocol: it has "
-            f"no callable {missing}() method. Implement "
-            f"{missing}(check_name, result, context) -> Decision on it, or pass a "
-            "ThresholdPolicy instance."
-        )
+    """The policy has no judge(), or one of its methods answered with
+    something that is not a Decision.
+
+    `returned` is the TYPE NAME of a bad answer, never the answer itself:
+    a policy can build its answer from caller text.
+    """
+
+    def __init__(
+        self, policy: object, missing: str = "judge", returned: str | None = None
+    ) -> None:
+        if returned is None:
+            super().__init__(
+                f"{type(policy).__name__} does not satisfy the Policy protocol: it has "
+                f"no callable {missing}() method. Implement "
+                f"{missing}(check_name, result, context) -> Decision on it, or pass a "
+                "ThresholdPolicy instance."
+            )
+        else:
+            allowed_none = " or None" if missing == "judge_gate" else ""
+            super().__init__(
+                f"{type(policy).__name__}.{missing}() returned a value of type "
+                f"{returned} that is not a Decision. Return Decision.ALLOW, "
+                f"Decision.SCALE or Decision.ABSTAIN{allowed_none} (the strings "
+                "'allow', 'scale' and 'abstain' are accepted and converted). "
+                "No verdict was produced and nothing was logged."
+            )
         self.missing = missing
+        self.returned = returned

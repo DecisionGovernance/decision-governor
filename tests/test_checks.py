@@ -112,7 +112,8 @@ def test_pii_dirty_text_flags_and_masks():
     # The log must never contain the PII it caught.
     for secret in ("jane.doe@example.com", "555-867-5309", "123-45-6789", "42 Elm Street"):
         assert secret not in joined
-    assert "j***@***.com" in joined
+    # Third review: nothing after the @ is shown, not even the ".com".
+    assert "j***@***" in joined and ".com" not in joined
 
 
 def test_pii_custom_terms_from_config_and_context():

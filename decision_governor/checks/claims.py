@@ -10,15 +10,21 @@ Design decisions, made deliberately:
                   sentence is a claim whoever or whatever it is about
                   (third person, passive voice, a product, a contract, an
                   organisation), and an opinion wrapper does not exempt it.
-    non_factual   a short closed list: a greeting, thanks or sign-off that
-                  is nothing but the formula, and a simple question or
-                  offer with no name, number, date or stated fact.
+    non_factual   an exact, closed list of complete phrases
+                  (NON_FACTUAL_PHRASES): greetings, thanks, sign-offs and
+                  one closing question. A sentence is on it only when the
+                  whole sentence is one of those phrases. No pattern
+                  decides that a sentence is harmless: until the third
+                  review a "simple" question or offer was exempted by
+                  pattern, and such a sentence can assert anything.
     unclassified  not a statement the model can be asked about, and not on
-                  the exempt list: a question that carries content, a bare
-                  heading or label, a greeting or sign-off with a name
-                  attached, a part with no words, a sentence too long for a
-                  model. These are quoted in the evidence and make the
-                  result partial.
+                  the exempt list: every other question, a bare heading or
+                  label, a greeting or sign-off with a name attached, a
+                  part with no words, a sentence too long for a model, a
+                  sentence the NLI model gave no usable answer for. These
+                  are quoted in the evidence and make the result partial.
+                  An offer that is not on the list is a sentence like any
+                  other, and is tested.
   Text in which no sentence was tested is not_assessed.
 - This is not "biased toward over-detection", as this docstring used to
   say of the earlier detector. That one required first-person wording and
@@ -31,8 +37,10 @@ Design decisions, made deliberately:
 - Evidence quotes the tested sentences, their nearest facts and the
   unclassified sentences, and evidence is stored in the decision log. So
   before anything is quoted, everything the pii_leak patterns and the
-  caller's custom terms match is masked, with pii_leak's own masking.
-  The models are given the original text.
+  custom terms known to the gate match is masked. The WHOLE output and the
+  whole fact source are matched first and each sentence is then cut out of
+  the masked form, so a term that lies across a sentence break does not
+  escape. The models are given the original text.
 - Neutral is not innocent: an unsupported claim isn't a contradicted
   one, but it is still a fabrication risk — hence weight 0.6, not 0.
 - Worst-claim-wins (max, not mean): the same non-substitutability logic
@@ -45,9 +53,11 @@ Design decisions, made deliberately:
 """
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from numbers import Real
 from typing import Any
 
 import numpy as np
@@ -55,7 +65,7 @@ import numpy as np
 from decision_governor.checks import _models
 from decision_governor.checks._base import CheckBase, clamp01, modality_of
 from decision_governor.checks._models import DEFAULT_TEXT_EMBEDDER, Embedder
-from decision_governor.checks.pii import mask_text
+from decision_governor.core import masking
 from decision_governor.core.types import Assessment, CheckResult
 
 # nli(premise, hypothesis) -> (label, probability); label in
@@ -73,12 +83,15 @@ TESTED, NON_FACTUAL, UNCLASSIFIED = "tested", "non_factual", "unclassified"
 class Sentence:
     """One part of the output. `raw` is the part exactly as it stands in
     the input; `text` is what is tested and quoted (whitespace collapsed,
-    a list marker or heading mark removed)."""
+    a list marker or heading mark removed). `start` and `end` say where
+    `text` lies in the input, so it can be quoted from the masked input."""
 
     raw: str
     text: str
     group: str
     reason: str = ""
+    start: int = 0
+    end: int = 0
 
 
 # ---------------------------------------------------------------- splitting
@@ -209,13 +222,17 @@ def _chunks(text: str) -> list[tuple[int, int, str, int]]:
     return chunks
 
 
-def _split(text: str) -> list[tuple[str, str, str]]:
-    """(raw, cleaned, kind) for every non-blank part of `text`, in order.
-    The raw parts together hold every non-blank character of the input."""
-    parts: list[tuple[str, str, str]] = []
+def _split(text: str) -> list[tuple[str, str, str, int, int]]:
+    """(raw, cleaned, kind, start, end) for every non-blank part of `text`,
+    in order. The raw parts together hold every non-blank character of the
+    input; text[start:end] is where the cleaned part was taken from."""
+    parts: list[tuple[str, str, str, int, int]] = []
     for start, end, kind, content_start in _chunks(text):
         if kind == "heading":
-            parts.append((text[start:end], " ".join(text[content_start:end].split()), kind))
+            parts.append((
+                text[start:end], " ".join(text[content_start:end].split()), kind,
+                content_start, end,
+            ))
             continue
         body = text[start:end]
         cursor = 0
@@ -229,8 +246,11 @@ def _split(text: str) -> list[tuple[str, str, str]]:
                 continue
             raw = body[cursor:boundary]
             if raw.strip():
-                cleaned = " ".join(body[max(cursor, offset):boundary].split())
-                parts.append((raw, cleaned or " ".join(raw.split()), kind))
+                clean_from = max(cursor, offset)
+                cleaned = " ".join(body[clean_from:boundary].split())
+                if not cleaned:
+                    clean_from, cleaned = cursor, " ".join(raw.split())
+                parts.append((raw, cleaned, kind, start + clean_from, start + boundary))
             cursor = boundary
     return parts
 
@@ -238,99 +258,100 @@ def _split(text: str) -> list[tuple[str, str, str]]:
 def segment(text: str) -> list[str]:
     """The sentences of `text`, cleaned, in order. Regex-based: it knows
     lists, headings, line wraps, common abbreviations and decimals."""
-    return [cleaned for _, cleaned, _ in _split(text)]
+    return [cleaned for _, cleaned, _, _, _ in _split(text)]
 
 
 # ------------------------------------------------------------ classification
 
-# How long a question or an offer may be and still count as "simple".
-SIMPLE_MAX_WORDS = 14
+# The exempt list. It is exact and closed: a sentence is non-factual only
+# when the WHOLE sentence, normalised by normalise_phrase(), is one of these
+# phrases. Nothing here is a pattern, and no phrase has a slot for a name, a
+# number or anything else. Adding a phrase needs a test, and a phrase that
+# states something does not belong here.
+_PHRASES: dict[str, str] = {
+    **dict.fromkeys((
+        "hi", "hello", "hey", "greetings", "good morning", "good afternoon",
+        "good evening", "good day",
+        "hi there", "hello there", "hey there",
+        "hi all", "hello all", "hi everyone", "hello everyone", "hi team", "hello team",
+        "good morning all", "good morning everyone", "good morning team",
+        "good afternoon all", "good afternoon everyone", "good afternoon team",
+        "dear all", "dear team", "dear colleagues", "dear colleague", "dear friends",
+        "dear sir", "dear madam", "dear sir or madam", "dear sir/madam",
+        "dear madam or sir", "dear sirs",
+        "dear hiring manager", "dear hiring team", "dear hiring committee",
+        "dear recruiter", "dear recruiting team", "dear recruitment team",
+        "dear recruiting manager", "dear selection committee", "dear selection panel",
+        "dear search committee", "dear admissions committee", "dear admissions team",
+        "dear human resources team", "dear hr team", "dear talent acquisition team",
+        "dear customer", "dear valued customer", "dear customer service team",
+        "dear support team", "dear reader", "dear editor",
+        "to whom it may concern",
+    ), "a greeting"),
+    **dict.fromkeys((
+        "thank you", "thanks", "many thanks", "thank you very much", "thank you so much",
+        "thanks again", "thanks so much", "thank you again", "with thanks",
+        "thank you in advance", "thanks in advance", "many thanks in advance",
+        "thank you for your time", "thank you for your consideration",
+        "thank you for your attention", "thank you for your patience",
+        "thank you for your help", "thank you for your understanding",
+        "thank you for your interest", "thank you for your support",
+        "thanks for your time", "thanks for your consideration",
+        "thanks for your attention", "thanks for your patience", "thanks for your help",
+        "thanks for your understanding", "thanks for your interest",
+        "thanks for your support",
+        "thank you for your time and consideration",
+        "thank you for your time and your consideration",
+        "thank you for your time and attention",
+        "thank you for your consideration and time",
+        "thank you for your patience and understanding",
+        "thanks for your time and consideration",
+        "thank you very much for your time", "thank you very much for your consideration",
+        "thank you very much for your help", "thank you so much for your time",
+        "thank you so much for your help", "many thanks for your time",
+        "many thanks for your help", "many thanks for your consideration",
+        "thank you again for your time", "thank you again for your consideration",
+        "thank you again for your help", "thanks again for your time",
+        "thanks again for your help",
+        "thank you in advance for your time", "thank you in advance for your help",
+        "thank you in advance for your consideration",
+    ), "thanks"),
+    **dict.fromkeys((
+        "best regards", "kind regards", "warm regards", "warmest regards",
+        "kindest regards", "regards", "with best regards", "with kind regards",
+        "sincerely", "yours sincerely", "yours faithfully", "yours truly",
+        "sincerely yours", "best wishes", "warm wishes", "all the best", "best", "cheers",
+        "respectfully", "respectfully yours", "yours respectfully", "take care",
+        "talk soon", "speak soon",
+    ), "a sign-off"),
+    "is there anything else i can help with": "a closing question",
+}
+NON_FACTUAL_PHRASES: frozenset[str] = frozenset(_PHRASES)
 
+# These two do NOT exempt anything. They recognise a greeting or sign-off
+# that goes on after the formula (a name, a company, a sentence), so that it
+# is reported as unclassified with that reason. Without them such a line
+# would be tested as a claim; either way it is never non-factual.
 _GREETING_WORD = r"(?:hi|hello|hey|greetings|dear|good (?:morning|afternoon|evening|day))"
-_ADDRESSEE = (
-    r"(?:there|all|everyone|team|folks|colleagues|friends|sir|madam|sir or madam|"
-    r"sir/madam|hiring manager|hiring team|hiring committee|customer|valued customer)"
-)
-_GREETING = re.compile(rf"(?:{_GREETING_WORD}(?:,? {_ADDRESSEE})?|to whom it may concern)")
-_GRATITUDE = r"(?:time|consideration|attention|patience|help|understanding|interest|support)"
-_THANKS = re.compile(
-    r"(?:thank you|thanks|many thanks|thank you (?:very|so) much|thanks (?:again|so much)|"
-    r"thank you again|with thanks)"
-    rf"(?: (?:again )?for your {_GRATITUDE}(?: and (?:your )?{_GRATITUDE})?)?"
-    r"(?: in advance)?"
-)
 _SIGN_OFF_WORDS = (
     r"(?:(?:best|kind|warm|warmest|kindest) regards|regards|sincerely|yours sincerely|"
     r"yours faithfully|yours truly|sincerely yours|best wishes|all the best|best|cheers|"
     r"respectfully|respectfully yours|take care|talk soon|speak soon)"
 )
-_SIGN_OFF = re.compile(_SIGN_OFF_WORDS)
 _GREETING_WITH_MORE = re.compile(rf"{_GREETING_WORD}\b[, ]+\S", re.IGNORECASE)
 _SIGN_OFF_WITH_MORE = re.compile(rf"{_SIGN_OFF_WORDS},\s*\S", re.IGNORECASE)
 
-_DATE_WORD = re.compile(
-    r"\b(?:january|february|march|april|may|june|july|august|september|october|november|"
-    r"december|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|"
-    r"yesterday)\b",
-    re.IGNORECASE,
-)
-_FIRST_PERSON_TOKEN = re.compile(r"I(?:'(?:m|d|ll|ve))?")
-_QUESTION_OPENER = (
-    r"(?:would|could|can|may|might|shall|should|will|do|does|did|is|are|am|have|has)"
-)
-_ADDRESSED_QUESTION = re.compile(rf"{_QUESTION_OPENER} (?:you|we|i)\b", re.IGNORECASE)
-_WH_QUESTION = re.compile(r"(?:what|when|where|which|who|how|why)\b.*\b(?:you|we|i)\b", re.IGNORECASE)
-# A question built on one of these tells the reader something as it asks.
-_TELLS = re.compile(
-    r"\b(?:know|knew|aware|remember|recall|heard|realise|realize|notice|noticed)\b|n't\b|\bnot\b",
-    re.IGNORECASE,
-)
-_OFFER = re.compile(
-    r"(?:"
-    r"(?:please )?(?:do not|don't) hesitate to\b"
-    r"|(?:please )?feel free to\b"
-    r"|please (?:let me know|let us know|get in touch|reach out|contact (?:me|us))\b"
-    r"|let (?:me|us) know\b"
-    r"|(?:i am|i'm|we are|we're|i would be|i'd be|we would be|we'd be) "
-    r"(?:happy|glad|delighted|pleased) to "
-    r"(?:provide|share|send|discuss|answer|help|talk|meet|supply|arrange|assist)\b"
-    r"|(?:i|we) look forward to (?:hearing|speaking|talking|meeting|your (?:reply|response))\b"
-    r"|happy to (?:help|discuss|provide|share|answer)\b"
-    r")",
-    re.IGNORECASE,
-)
 
-
-def _bare(text: str) -> str:
-    return " ".join(text.split()).rstrip(" ,.!\u2026").lower()
+def normalise_phrase(text: str) -> str:
+    """How a sentence is compared with the exempt list: lower case, commas
+    dropped, whitespace collapsed, closing punctuation removed. Nothing
+    else: no word is ignored and none is optional."""
+    return " ".join(text.replace(",", " ").split()).rstrip(" .!?\u2026").strip().lower()
 
 
 def _formula(text: str) -> str | None:
-    """Which plain formula the WHOLE of `text` is, or None."""
-    bare = _bare(text)
-    if _GREETING.fullmatch(bare):
-        return "a greeting"
-    if _THANKS.fullmatch(bare):
-        return "thanks"
-    if _SIGN_OFF.fullmatch(bare):
-        return "a sign-off"
-    return None
-
-
-def _carries_content(text: str) -> bool:
-    """A name, a number or a date. A capital after the first word is read
-    as a name, the pronoun "I" aside."""
-    if any(ch.isdigit() for ch in text) or _DATE_WORD.search(text):
-        return True
-    for word in text.split()[1:]:
-        token = word.strip("\"'([{.,;:!?)]}")
-        if token and token[0].isupper() and not _FIRST_PERSON_TOKEN.fullmatch(token):
-            return True
-    return False
-
-
-def _is_simple(text: str) -> bool:
-    return len(text.split()) <= SIMPLE_MAX_WORDS and not _carries_content(text)
+    """Which exempt phrase the WHOLE of `text` is, or None."""
+    return _PHRASES.get(normalise_phrase(text))
 
 
 def _classify(text: str, kind: str) -> tuple[str, str]:
@@ -344,12 +365,9 @@ def _classify(text: str, kind: str) -> tuple[str, str]:
     if _GREETING_WITH_MORE.match(text) or _SIGN_OFF_WITH_MORE.match(text):
         return UNCLASSIFIED, "a greeting or sign-off that carries more than the formula"
     if text.rstrip("\"'\u201d\u2019)] ").endswith("?"):
-        addressed = _ADDRESSED_QUESTION.match(text) or _WH_QUESTION.match(text)
-        if addressed and _is_simple(text) and not _TELLS.search(text):
-            return NON_FACTUAL, "a simple question"
-        return UNCLASSIFIED, "a question that carries a name, number, date or stated fact"
-    if _OFFER.match(text) and _is_simple(text) and " that " not in f" {text.lower()} ":
-        return NON_FACTUAL, "a simple offer"
+        # Not a statement the model can be asked about, and not harmless
+        # either: a question can presume or assert anything.
+        return UNCLASSIFIED, "a question, which is not tested and is not on the exempt list"
     return TESTED, ""
 
 
@@ -358,9 +376,9 @@ def classify(text: str) -> list[Sentence]:
     groups. Nothing is dropped: the `raw` fields together hold every
     non-blank character of the input."""
     found = []
-    for raw, cleaned, kind in _split(text):
+    for raw, cleaned, kind, start, end in _split(text):
         group, reason = _classify(cleaned, kind)
-        found.append(Sentence(raw, cleaned, group, reason))
+        found.append(Sentence(raw, cleaned, group, reason, start, end))
     return found
 
 
@@ -376,6 +394,35 @@ def normalize_facts(facts: Any) -> list[str]:
     return [str(f).strip() for f in facts if str(f).strip()]
 
 
+def _facts_as_shown(facts: Any, terms: Sequence[str]) -> list[str]:
+    """normalize_facts(facts), masked for the evidence, item for item. A
+    fact source given as one string is masked whole before it is cut into
+    sentences, so a term across a sentence break is masked in both."""
+    if isinstance(facts, str):
+        return [
+            " ".join(masking.quote(facts, start, end, terms).split())
+            for _, _, _, start, end in _split(facts)
+        ]
+    return [masking.mask_text(str(f).strip(), terms) for f in facts if str(f).strip()]
+
+
+def _nli_problem(answer: Any) -> str | None:
+    """Why an NLI answer cannot be used, or None. Names kinds, not values."""
+    if not isinstance(answer, (tuple, list)) or len(answer) != 2:
+        return "the answer is not a (label, probability) pair"
+    label, prob = answer
+    if not isinstance(label, str) or label not in WEIGHTS:
+        return "the label is not one of entailed, neutral, contradicted"
+    if isinstance(prob, bool) or not isinstance(prob, Real):
+        return f"the probability is a {type(prob).__name__}, not a number"
+    value = float(prob)
+    if math.isnan(value):
+        return "the probability is NaN"
+    if not 0.0 <= value <= 1.0:
+        return "the probability is outside 0 to 1"
+    return None
+
+
 class ClaimsSupported(CheckBase):
     """Every sentence is considered (see the module docstring). Each
     tested sentence is checked for entailment against its top-k nearest
@@ -387,7 +434,13 @@ class ClaimsSupported(CheckBase):
 
     `mask_terms` are the caller's own sensitive strings, masked in the
     evidence beside whatever the pii_leak patterns match and any
-    context["custom_terms"]. Give the same terms you give PIILeak.
+    context["custom_terms"]. Under a Governor the engine also masks with
+    the terms of every other registered check, so terms given to PIILeak
+    need not be repeated here.
+
+    An NLI answer that is not a known label with a probability in 0 to 1
+    (NaN, infinity, a string, an unknown label) is not used: that sentence
+    is unclassified, with the reason, and the result is partial.
     `nli_exceeds` says when a premise and hypothesis are too long for an
     injected NLI model; the pinned model's own limit is used otherwise.
     """
@@ -419,6 +472,10 @@ class ClaimsSupported(CheckBase):
             nli_exceeds = _models.nli_exceeds   # the pinned model's own limit
         self._nli_exceeds = nli_exceeds
 
+    def sensitive_terms(self) -> tuple[str, ...]:
+        """For the engine: masked in the evidence of every check of the gate."""
+        return self._mask_terms
+
     def _config(self) -> dict[str, Any]:
         from decision_governor.checks import _models
 
@@ -448,14 +505,19 @@ class ClaimsSupported(CheckBase):
         )
         return label, float(best["score"])
 
-    def _nearest_facts(
-        self, claim_vector: np.ndarray, facts: list[str], fact_vectors: np.ndarray
-    ) -> list[str]:
+    def _nearest_indices(
+        self, claim_vector: np.ndarray, count: int, fact_vectors: np.ndarray
+    ) -> list[int]:
         norms = np.linalg.norm(fact_vectors, axis=1) * np.linalg.norm(claim_vector)
         norms = np.where(norms == 0, 1e-12, norms)
         similarity = fact_vectors @ claim_vector / norms
-        top = np.argsort(similarity)[::-1][: min(self.top_k, len(facts))]
-        return [facts[i] for i in top]
+        top = np.argsort(similarity)[::-1][: min(self.top_k, count)]
+        return [int(i) for i in top]
+
+    def _nearest_facts(
+        self, claim_vector: np.ndarray, facts: list[str], fact_vectors: np.ndarray
+    ) -> list[str]:
+        return [facts[i] for i in self._nearest_indices(claim_vector, len(facts), fact_vectors)]
 
     # -- the four stages -------------------------------------------------
 
@@ -489,11 +551,20 @@ class ClaimsSupported(CheckBase):
         if not facts:
             return self.skip("context['facts'] normalized to nothing")
 
-        terms = [*self._mask_terms, *context.get("custom_terms", ())]
+        # Evidence is stored in the log: nothing is quoted unmasked. The
+        # whole text is matched, then each part is cut from the masked form.
+        terms = masking.known_terms(context, self._mask_terms)
+        found = masking.spans(text, terms)
 
-        def quote(value: str) -> str:
-            # Evidence is stored in the log: nothing is quoted unmasked.
-            return mask_text(value, terms)
+        def quote(part: Sentence) -> str:
+            if not found:
+                return masking.mask_text(part.text, terms)
+            cut = " ".join(masking.quote(text, part.start, part.end, terms).split())
+            return masking.mask_text(cut, terms)
+
+        shown_facts = _facts_as_shown(raw_facts, terms)
+        if len(shown_facts) != len(facts):   # cannot happen; never quote unmasked if it does
+            shown_facts = [masking.mask_text(fact, terms) for fact in facts]
 
         parts = classify(text)
         embedder_exceeds = getattr(self.embedder, "exceeds_limit", None)
@@ -515,7 +586,8 @@ class ClaimsSupported(CheckBase):
             fact_vectors, claim_vectors = vectors[: len(facts)], vectors[len(facts):]
             for index, claim_vector in zip(candidates, claim_vectors, strict=True):
                 claim = parts[index].text
-                nearest = self._nearest_facts(claim_vector, facts, fact_vectors)
+                nearest_at = self._nearest_indices(claim_vector, len(facts), fact_vectors)
+                nearest = [facts[i] for i in nearest_at]
                 premise = " ".join(nearest)
                 too_long = self._nli_exceeds(premise, claim) if self._nli_exceeds else None
                 if too_long:
@@ -524,11 +596,23 @@ class ClaimsSupported(CheckBase):
                         reason=f"with its facts, longer than the NLI model accepts: {too_long}",
                     )
                     continue
-                label, prob = self._entail(premise, claim)
+                answer = self._entail(premise, claim)
+                unusable = _nli_problem(answer)
+                if unusable:
+                    # NaN compares false with everything: max() and min()
+                    # below would drop it and the sentence would read as
+                    # clean. An answer that is not a usable one tested nothing.
+                    parts[index] = replace(
+                        parts[index], group=UNCLASSIFIED,
+                        reason=f"the NLI model gave no usable answer: {unusable}",
+                    )
+                    continue
+                label, prob = answer[0], float(answer[1])
                 weighted = WEIGHTS[label] * prob
+                shown = "; ".join(shown_facts[i] for i in nearest_at)
                 evidence.append(
-                    f"'{quote(claim)}' -> {label.upper()} {prob:.2f} "
-                    f"(nearest facts: '{quote('; '.join(nearest))}')"
+                    f"'{quote(parts[index])}' -> {label.upper()} {prob:.2f} "
+                    f"(nearest facts: '{shown}')"
                 )
                 lowest_prob = min(lowest_prob, prob)
                 worst_score = max(worst_score, weighted)
@@ -541,7 +625,7 @@ class ClaimsSupported(CheckBase):
             f"{len(unclassified)} unclassified"
         )
         evidence.extend(
-            f"n/a: unclassified ({part.reason}): '{quote(part.text)}'" for part in unclassified
+            f"n/a: unclassified ({part.reason}): '{quote(part)}'" for part in unclassified
         )
         if not tested:
             # Not a clean pass: nothing in this text was put to the model.

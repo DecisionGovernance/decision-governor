@@ -11,8 +11,10 @@ import functools
 import uuid
 import warnings
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from dataclasses import replace
 from typing import Any, ParamSpec
 
+from decision_governor.core import masking
 from decision_governor.core.errors import (
     IntegrityFailure,
     InvalidPolicy,
@@ -117,6 +119,97 @@ def _run_check(check: Check, output: Any, context: Mapping[str, Any]) -> CheckRe
     return result
 
 
+def _unstorable(check_name: str, result: CheckResult, what: str) -> CheckResult:
+    """The result recorded when a check's evidence cannot be stored masked.
+
+    The evidence is replaced by one line that names a type and nothing
+    else, and the result is not_assessed, so the gate cannot return ALLOW.
+    Unlike a check that raised, this check did return a score: it is kept,
+    with its confidence, so a result that was going to ABSTAIN still does.
+    Unmasked text is never stored as a fallback.
+    """
+    try:
+        warnings.warn(
+            f"check {check_name!r} {what}; its evidence is not stored, it is "
+            "recorded as not_assessed and the gate cannot return ALLOW",
+            RuntimeWarning,
+            stacklevel=4,
+        )
+    except Warning:
+        pass
+    return CheckResult(
+        score=result.score,
+        confidence=result.confidence,
+        evidence=[
+            (
+                f"n/a: check {what}; its evidence was not stored and the output "
+                "counts as not assessed"
+            )
+        ],
+        assessment=Assessment.NOT_ASSESSED,
+    )
+
+
+def _masked(
+    check_name: str, result: CheckResult, terms: Sequence[str] | None, terms_failure: str
+) -> CheckResult:
+    """`result` with every evidence line masked: the one place evidence
+    passes on its way to a verdict, a reason, the log and an export, for
+    built-in and custom checks alike.
+
+    Evidence that is not a list of strings, and evidence that cannot be
+    masked, is not stored: see _unstorable.
+    """
+    if terms is None:
+        return _unstorable(
+            check_name, result,
+            f"evidence could not be masked ({terms_failure}: the gate's custom "
+            "terms could not be read)",
+        )
+    evidence = result.evidence
+    if not isinstance(evidence, list):
+        return _unstorable(
+            check_name, result,
+            f"returned evidence of type {type(evidence).__name__}, not a list of strings",
+        )
+    for item in evidence:
+        if not isinstance(item, str):
+            return _unstorable(
+                check_name, result,
+                f"returned evidence holding a {type(item).__name__}, not a list of strings",
+            )
+    try:
+        masked = [masking.mask_text(line, terms) for line in evidence]
+    except IntegrityFailure:
+        raise
+    except Exception as exc:  # noqa: BLE001 - whatever stops masking, nothing unmasked is stored
+        return _unstorable(
+            check_name, result, f"evidence could not be masked ({type(exc).__name__})"
+        )
+    if masked == evidence:
+        return result
+    return replace(result, evidence=masked)
+
+
+def _as_decision(answer: Any, policy: Any, method: str) -> Decision:
+    """A policy's answer as a Decision, before any rule reads it.
+
+    A policy that answers "allow" (a string equal to Decision.ALLOW, and
+    not that object) used to pass every `is Decision.ALLOW` test in the
+    composition unseen, so the not_assessed and low_confidence clauses did
+    not apply to it. A string naming a decision is converted. Anything
+    else is not an answer: InvalidPolicy, naming the type and not the value.
+    """
+    if isinstance(answer, Decision):
+        return answer
+    if isinstance(answer, str):
+        try:
+            return Decision(answer)
+        except ValueError:
+            pass
+    raise InvalidPolicy(policy, missing=method, returned=type(answer).__name__)
+
+
 def _compose(records: Sequence[CheckRecord]) -> Decision:
     det = [r.decision for r in records if r.deterministic]
     nondet = [r.decision for r in records if not r.deterministic]
@@ -142,7 +235,10 @@ class Governor:
     A check that raises or returns no CheckResult does not end the
     evaluation: see _run_check. Errors from the policy, from an unknown or
     missing check and from the log write are not check failures and still
-    raise.
+    raise. A policy whose answer is not a Decision raises InvalidPolicy.
+
+    Every check's evidence is masked here, once, before the policy, the
+    verdict, the log or an export sees it: see _masked and core/masking.py.
     """
 
     def __init__(
@@ -194,10 +290,24 @@ class Governor:
         selected = [self._registry[name] for name in names]
         min_confidence = _min_confidence(self.policy)
 
+        # Every custom term known to this gate: the context's, and those of
+        # every registered check, selected or not. If they cannot be read,
+        # nothing can be masked, and no evidence is stored.
+        terms: tuple[str, ...] | None
+        terms_failure = ""
+        try:
+            terms = masking.gate_terms(ctx, self._registry.values())
+        except Exception as exc:  # noqa: BLE001 - unreadable terms must not store unmasked text
+            terms, terms_failure = None, type(exc).__name__
+
         records: list[CheckRecord] = []
         for check in selected:
-            result = _run_check(check, output, ctx)
-            judged = self.policy.judge(check.name, result, ctx)
+            # The terms are readable by the check while it runs, so one
+            # that cuts text can mask the whole text first.
+            with masking.active_terms(terms or ()):
+                result = _run_check(check, output, ctx)
+            result = _masked(check.name, result, terms, terms_failure)
+            judged = _as_decision(self.policy.judge(check.name, result, ctx), self.policy, "judge")
             records.append(CheckRecord(check.name, check.deterministic, result, judged))
 
         per_check_decision = _compose(records)
@@ -225,8 +335,12 @@ class Governor:
             all_gate = judge_gate(records, ctx)
             if deterministic_gate is None:
                 deterministic_gate = Decision.ALLOW
+            else:
+                deterministic_gate = _as_decision(deterministic_gate, self.policy, "judge_gate")
             if all_gate is None:
                 all_gate = Decision.ALLOW
+            else:
+                all_gate = _as_decision(all_gate, self.policy, "judge_gate")
             candidates = [per_check_decision, deterministic_gate, all_gate]
             decision = _worst(candidates, default=per_check_decision)
             aggregate_binds = (
@@ -293,6 +407,19 @@ class Governor:
             decision = Decision.SCALE
             decided_by = "low_confidence"
 
+        if aggregate_reason is not None:
+            # A custom policy can put caller text in the block this sentence
+            # is built from. It is shown in reasons and stored in the log.
+            try:
+                if terms is None:
+                    raise masking.MaskingError(terms_failure)
+                aggregate_reason = masking.mask_text(aggregate_reason, terms)
+            except Exception as exc:  # noqa: BLE001 - never shown unmasked
+                aggregate_reason = (
+                    "aggregate reason not shown: it could not be masked "
+                    f"({type(exc).__name__})"
+                )
+
         verdict = Verdict(
             record_id=str(uuid.uuid4()),
             decision=decision,
@@ -319,7 +446,10 @@ class Governor:
                 )
             try:
                 self.log.write(
-                    build_record(verdict, self.policy, ctx, self.deployment, describes)
+                    build_record(
+                        verdict, self.policy, ctx, self.deployment, describes,
+                        mask_terms=terms,
+                    )
                 )
             except Exception as exc:
                 raise LogWriteError(verdict, exc) from exc
@@ -337,7 +467,15 @@ class Governor:
             raise NoLogConfigured()
         from decision_governor.instrumentation.outcomes import report_outcome
 
-        return report_outcome(self.log, record_id, ok, detail)
+        # The detail is stored. It is masked with the patterns and the terms
+        # of the registered checks; the custom_terms of the evaluation's own
+        # context are not known here.
+        terms: tuple[str, ...] | None
+        try:
+            terms = masking.gate_terms({}, self._registry.values())
+        except Exception:  # noqa: BLE001 - unreadable terms: the detail is not stored
+            terms = None
+        return report_outcome(self.log, record_id, ok, detail, mask_terms=terms)
 
 
 def gate(

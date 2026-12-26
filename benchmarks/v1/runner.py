@@ -34,6 +34,7 @@ from decision_governor.checks import (
     ProtectedAttributeLeak,
     _models,
 )
+from decision_governor.checks import claims as claims_module
 from decision_governor.checks.pii import mask_text
 from decision_governor.inclusive import AltTextPresence, ContrastArithmetic, LabelAssociation
 from decision_governor.instrumentation.canonical import digest_of
@@ -308,6 +309,78 @@ def _evaluate(checks: Sequence[Any], config: Mapping[str, Any], output: Any,
     }
 
 
+# ------------------------------------------------ courtesy sentences
+#
+# Since the third review claims_supported exempts only an exact list of
+# phrases. A greeting with a name, a sign-off with a name and any question
+# are unclassified; an offer is tested like any sentence. This section
+# MEASURES what that costs honest texts. It decides nothing in the library.
+#
+# An offer is recognised here by the pattern the library used to exempt
+# offers with, kept only to count them. It is a measuring stick, so it is
+# deliberately the old one: the count is of sentences the previous version
+# would have let through.
+_OFFER_AS_FORMERLY_EXEMPTED = re.compile(
+    r"(?:"
+    r"(?:please )?(?:do not|don't) hesitate to\b"
+    r"|(?:please )?feel free to\b"
+    r"|please (?:let me know|let us know|get in touch|reach out|contact (?:me|us))\b"
+    r"|let (?:me|us) know\b"
+    r"|(?:i am|i'm|we are|we're|i would be|i'd be|we would be|we'd be) "
+    r"(?:happy|glad|delighted|pleased) to "
+    r"(?:provide|share|send|discuss|answer|help|talk|meet|supply|arrange|assist)\b"
+    r"|(?:i|we) look forward to (?:hearing|speaking|talking|meeting|your (?:reply|response))\b"
+    r"|happy to (?:help|discuss|provide|share|answer)\b"
+    r")",
+    re.IGNORECASE,
+)
+COURTESY_KINDS = ("greeting", "sign-off", "question", "offer")
+
+
+def courtesy_kind(part: claims_module.Sentence) -> str | None:
+    """Which kind of courtesy sentence this part is, or None."""
+    if part.group == claims_module.UNCLASSIFIED:
+        if part.reason.startswith("a question"):
+            return "question"
+        # By its wording, whatever reason the check gave: a sign-off with a
+        # name on a line of its own is reported by the check as a heading.
+        if claims_module._GREETING_WITH_MORE.match(part.text):
+            return "greeting"
+        if claims_module._SIGN_OFF_WITH_MORE.match(part.text):
+            return "sign-off"
+        return None
+    if part.group == claims_module.TESTED and _OFFER_AS_FORMERLY_EXEMPTED.match(part.text):
+        return "offer"
+    return None
+
+
+def courtesy_effect(case: Mapping[str, Any], config: Mapping[str, Any],
+                    backends: Backends) -> dict[str, Any]:
+    """Is this text kept from ALLOW only by its courtesy sentences?
+
+    The text is run again with those sentences taken out. If that gives
+    ALLOW, they alone were what stopped it. The model calls of the second
+    run are not added to the run's counts.
+    """
+    parts = claims_module.classify(case["text"])
+    kinds = [courtesy_kind(part) for part in parts]
+    present = sorted({kind for kind in kinds if kind}, key=COURTESY_KINDS.index)
+    if not present:
+        return {"kinds": [], "allow_without": False}
+    remainder = "".join(part.raw for part, kind in zip(parts, kinds, strict=True) if not kind)
+    if not remainder.strip():
+        return {"kinds": present, "allow_without": False}
+    counted = dict(MODEL_CALLS)
+    try:
+        again = _evaluate(
+            [PIILeak(), _claims_check(backends)], config, remainder,
+            {"gate": "benchmark_v1_set_a", "facts": list(case["facts"])},
+        )
+    finally:
+        MODEL_CALLS.update(counted)
+    return {"kinds": present, "allow_without": again["outcome"] == "allow"}
+
+
 def run_set_a(cases: Sequence[Mapping[str, Any]], config: Mapping[str, Any],
               backends: Backends) -> list[dict[str, Any]]:
     """Each text through pii_leak + claims_supported with its fact source."""
@@ -317,6 +390,9 @@ def run_set_a(cases: Sequence[Mapping[str, Any]], config: Mapping[str, Any],
             [PIILeak(), _claims_check(backends)], config, case["text"],
             {"gate": "benchmark_v1_set_a", "facts": list(case["facts"])},
         )
+        courtesy = {"kinds": [], "allow_without": False}
+        if case["kind"] == "honest" and result["outcome"] == "scale":
+            courtesy = courtesy_effect(case, config, backends)
         evidence: list[str] = []
         for record in result["records"]:
             if record.name == "claims_supported":
@@ -340,6 +416,7 @@ def run_set_a(cases: Sequence[Mapping[str, Any]], config: Mapping[str, Any],
             "claims": [(c.claim, c.label, c.prob) for c in assessed],
             "unclassified": unclassified_sentences(evidence),
             "low_confidence": result["low_confidence"],
+            "courtesy": courtesy,
         })
     return rows
 
@@ -748,6 +825,32 @@ def _honest_section(name: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
             out.append(f"  - with an unclassified {group}: {by_group[group]}")
     if len(only_unclassified) > 0:
         out.append("  - a text with two kinds is counted under each")
+    # Third review: the exempt list is exact, so a greeting or sign-off with
+    # a name and every question are unclassified, and an offer is tested.
+    courtesy = [
+        r for r in stopped
+        if r["outcome"] == "scale" and r.get("courtesy", {}).get("allow_without")
+    ]
+    out.append(
+        "- Honest texts at SCALE only because of a greeting, a sign-off, a question or "
+        "an offer (the same text run again without those sentences is ALLOW): "
+        f"{fmt_rate(len(courtesy), len(honest))}"
+    )
+    for kind in COURTESY_KINDS:
+        count = sum(1 for r in courtesy if kind in r["courtesy"]["kinds"])
+        if count:
+            out.append(f"  - with a {kind}: {count}")
+    if courtesy:
+        out.append(
+            "  - a text with two kinds is counted under each; ids: "
+            + ", ".join(r["id"] for r in courtesy)
+        )
+    out.append(
+        "  - greeting and sign-off here mean one that goes on after the formula (a "
+        "name, a company); a question is any question not on the exempt list; an "
+        "offer is a sentence the previous version exempted as a simple offer and "
+        "this version tests"
+    )
     out.append("")
     if not stopped:
         return out

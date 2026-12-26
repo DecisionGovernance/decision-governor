@@ -94,9 +94,29 @@ SAFE_CHECK_RISK_FIELDS: dict[str, Any] = {
 # that mentions a 3).
 _NOT_A_PRICE = frozenset({*SAFE_CHECK_RISK_FIELDS, *SAFE_RISK_FIELDS, "checks", "exact"})
 
+# A number in text, whatever characters touch it: "USD6543.5", "6543.5USD"
+# and "cost_6543.5" all print 6543.5. Until the third review a letter,
+# digit or underscore on either side hid the number. The only things a
+# match may not do are start or stop inside a longer run of digits, or
+# start in the decimals of another number ("16543.5", "6543.51" and the
+# ".5" of "3.5" are different numbers). Finding too much is the safe side:
+# a line that only looks like it prints a cost is redacted too.
 _NUMBER = re.compile(
-    r"(?<![\w.])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?(?![\w])"
+    r"(?<!\d)(?<!\d[.,])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?!\d)"
+    r"(?P<exponent>[eE][-+]?\d+(?!\d))?"
 )
+
+
+def _tokens(text: str) -> list[str]:
+    """Every way a number in `text` can be read: as written, and without
+    its exponent ("6543.5e0USD" prints 6543.5 either way)."""
+    found = []
+    for match in _NUMBER.finditer(text):
+        token = match.group().replace(",", "")
+        found.append(token)
+        if match.group("exponent"):
+            found.append(token[: -len(match.group("exponent"))])
+    return found
 
 
 def _numeric_leaves(node: Any, key: str = "") -> list[float]:
@@ -113,9 +133,9 @@ def _text_numbers(text: str) -> list[float]:
     """Numbers written inside a string that was dropped, e.g. a custom
     field holding "7777.25 per error"."""
     found = []
-    for match in _NUMBER.finditer(text):
+    for token in _tokens(text):
         try:
-            found.append(float(match.group().replace(",", "")))
+            found.append(float(token))
         except ValueError:
             continue
     return found
@@ -160,11 +180,10 @@ def mentions_cost(text: str, sensitive: set[float]) -> bool:
     """Does `text` print one of the sensitive numbers?"""
     if not sensitive:
         return False
-    for match in _NUMBER.finditer(text):
-        token = match.group().replace(",", "")
+    for token in _tokens(text):
         try:
             value = float(token)
-        except ValueError:
+        except (ValueError, OverflowError):
             continue
         if any(_same(token, value, s) for s in sensitive):
             return True

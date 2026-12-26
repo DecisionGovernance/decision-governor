@@ -23,6 +23,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from decision_governor.checks._base import CheckBase, Reading, clamp01, read_output
+from decision_governor.core import masking
 from decision_governor.core.types import Assessment, CheckResult
 from decision_governor.inclusive._html import (
     Document,
@@ -339,12 +340,14 @@ class AltTextPresence(CheckBase):
 
         evidence: list[str] = []
         failing = 0
+        terms = masking.known_terms(context)
         for img in imgs:
             alt = img.attrs.get("alt")
             if alt is not None and alt.strip():
                 continue
             failing += 1
-            src = _truncate(img.attrs.get("src", "?"))
+            # Masked whole, then cut: a cut can halve an address in a URL.
+            src = _truncate(masking.mask_text(img.attrs.get("src", "?"), terms))
             if alt is None:
                 evidence.append(f"<img> without alt at ~line {img.source_line}, src={src}")
             else:
@@ -415,9 +418,11 @@ class ContrastArithmetic(CheckBase):
             )
 
         failing = [(e, r) for e, r in checkable if r < AA_NORMAL_TEXT_RATIO]
+        terms = masking.known_terms(context)
         evidence = [
             f"contrast {ratio:.1f}:1 (< {AA_NORMAL_TEXT_RATIO}:1 AA) on <{e.tag}> "
-            f"at ~line {e.source_line}: {_truncate(e.text.strip(), 40)!r}"
+            f"at ~line {e.source_line}: "
+            f"{_truncate(masking.mask_text(e.text.strip(), terms), 40)!r}"
             for e, ratio in failing
         ]
         worst = min(ratio for _, ratio in checkable)

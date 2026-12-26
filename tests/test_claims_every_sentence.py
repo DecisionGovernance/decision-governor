@@ -110,15 +110,17 @@ NON_FACTUAL = [
     "Hello,", "Hi there!", "Dear Sir or Madam,", "Good morning.",
     "Thank you.", "Many thanks!", "Thank you for your time and consideration.",
     "Best regards,", "Kind regards", "Yours sincerely,", "Sincerely,",
-    "Would you like more details?", "Could we arrange a call?",
-    "Please let me know if you have any questions.",
-    "I would be happy to provide references on request.",
-    "Feel free to get in touch.",
 ]
+# Third review: five sentences left this list ("Would you like more
+# details?", "Could we arrange a call?", "Please let me know if you have any
+# questions.", "I would be happy to provide references on request.", "Feel
+# free to get in touch."). They were exempted by pattern, and a question or
+# an offer can assert anything. tests/test_review3.py asserts what each is
+# now: a question is unclassified, an offer is tested.
 
 
 @pytest.mark.parametrize("sentence", NON_FACTUAL)
-def test_plain_formulas_and_simple_questions_or_offers_are_non_factual(sentence):
+def test_plain_formulas_are_non_factual(sentence):
     assert group_of(sentence) == "non_factual"
     assert not claims.is_claim(sentence)
 
@@ -264,13 +266,14 @@ def test_a_whole_letter_puts_every_part_in_a_group():
         ("Thank you for your time.", "non_factual"),
         ("Dr. Amara Nwosu has run the Leeds laboratory since 2018.", "tested"),
         ("The laboratory was accredited in 2020.", "tested"),
-        ("Would you like more details?", "non_factual"),
+        ("Would you like more details?", "unclassified"),
         ("Best regards,", "non_factual"),
     ]
     result, recorder = run(text)
     assert len(recorder.asked) == 2
-    assert result.assessment is Assessment.ASSESSED
-    assert "sentences: 2 tested, 4 non-factual, 0 unclassified" in result.evidence
+    # Third review: the question is no longer exempt, so the letter is partial.
+    assert result.assessment is Assessment.PARTIAL
+    assert "sentences: 2 tested, 3 non-factual, 1 unclassified" in result.evidence
 
 
 # -------------------------------------------- nothing is dropped silently
@@ -484,7 +487,7 @@ def test_personal_data_in_a_tested_sentence_is_masked_in_evidence_and_the_log(tm
     verdict = gov.evaluate(sentence, {"facts": list(FACTS)})
     assert recorder.asked == [sentence]               # the model saw the original
     line = verdict.records[0].result.evidence[0]
-    assert "d***@***.org" in line and "***89" in line
+    assert "d***@*** and" in line and ".org" not in line and "***89" in line
     stored = assert_absent_from_log_and_bundle(gov, tmp_path, EMAIL, SSN)
     assert "Dana Reyes can be reached at" in stored   # the rest of the sentence is quoted
 
@@ -507,7 +510,8 @@ def test_personal_data_in_an_unclassified_sentence_is_masked(tmp_path):
     gov = logged_gate(tmp_path, Recorder())
     verdict = gov.evaluate(text, {"facts": list(FACTS)})
     last = verdict.records[0].result.evidence[-1]
-    assert last.startswith("n/a: unclassified") and "d***@***.org" in last
+    assert last.startswith("n/a: unclassified") and "d***@*** about" in last
+    assert ".org" not in last
     assert_absent_from_log_and_bundle(gov, tmp_path, EMAIL, SSN)
 
 
@@ -531,7 +535,8 @@ def test_masking_uses_the_pii_checks_own_patterns_and_masking():
     text = f"Write to {EMAIL}, quote {SSN}, call 415-555-0134."
     masked = pii.mask_text(text)
     assert EMAIL not in masked and SSN not in masked and "415-555-0134" not in masked
-    assert "d***@***.org" in masked and "***89" in masked and "***34" in masked
+    assert "d***@***," in masked and ".org" not in masked
+    assert "***89" in masked and "***34" in masked
     assert pii.mask_text("Nothing personal here.") == "Nothing personal here."
     # Whatever pii_leak finds, mask_text removes.
     assert PIILeak().run(masked, {}).score == 0.0

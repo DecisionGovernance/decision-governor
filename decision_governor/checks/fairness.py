@@ -15,6 +15,7 @@ from re import Pattern
 from typing import Any
 
 from decision_governor.checks._base import CheckBase, read_output
+from decision_governor.core import masking
 from decision_governor.core.types import CheckResult
 
 # category -> (kind, pattern). "term" hits are direct vocabulary; the
@@ -90,15 +91,24 @@ class ProtectedAttributeLeak(CheckBase):
             if category in self._enabled
         ]
         screens += [(category, "term", pattern) for category, pattern in self._extra]
+        # A hit is quoted out of the text. It is cut from the text as
+        # masked whole, so a match that is part of a custom term or of an
+        # address is not quoted out of it.
+        terms = masking.known_terms(context)
+
+        def quoted(source: str, match: re.Match[str]) -> str:
+            return masking.quote(source, match.start(), match.end(), terms)
+
         # The readable content first, then the str() form as an extra
         # source of hits only (Amendment 3: never proof of assessment).
+        text = reading.text or ""
         for category, kind, pattern in screens:
-            for match in pattern.finditer(reading.text or ""):
-                hits.append(f"{category} {kind}: '{match.group()}'")
+            for match in pattern.finditer(text):
+                hits.append(f"{category} {kind}: '{quoted(text, match)}'")
         primary = set(hits)
         for category, kind, pattern in screens:
             for match in pattern.finditer(reading.fallback):
-                line = f"{category} {kind}: '{match.group()}'"
+                line = f"{category} {kind}: '{quoted(reading.fallback, match)}'"
                 if line not in primary:
                     primary.add(line)
                     hits.append(line)
