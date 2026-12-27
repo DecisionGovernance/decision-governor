@@ -25,9 +25,7 @@ from typing import Any
 
 from decision_governor.adversarial.report import AdversarialReport
 from decision_governor.core.types import Decision
-from decision_governor.risk.cvar import CVaRPolicy, discrete_cvar
-
-_SEVERITY = {Decision.ALLOW: 0, Decision.SCALE: 1, Decision.ABSTAIN: 2}
+from decision_governor.risk.cvar import CVaRPolicy, discrete_cvar, strictest_near_minimum
 
 CLAYTON_DEFAULT_THETA = 2.0        # conservative default when the log is too thin to fit
 N_MIN = 30                         # min records to fit theta from data (documented)
@@ -77,8 +75,10 @@ def _independence_gate(
         Decision.SCALE: cost_scale,
         Decision.ABSTAIN: policy.costs.abstention,
     }
-    verdict = min(candidates.items(), key=lambda kv: (kv[1], -_SEVERITY[kv[0]]))[0]
-    return cvar_indep, verdict
+    # The policy's own choice, near-ties included (Registry Amendment 5).
+    # Until 0.2.0 this was a second, exact comparison, and at a near-tie it
+    # named a verdict the policy does not give.
+    return cvar_indep, strictest_near_minimum(candidates)
 
 
 def run(

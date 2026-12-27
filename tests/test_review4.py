@@ -605,7 +605,12 @@ def test_a_short_term_s_evidence_shows_none_of_it_in_the_verdict_or_the_log(tmp_
     gov.register(Echo())
     gov.register(PIILeak(custom_terms=["Zed4"]))
     verdict = gov.evaluate("ticket Zed4 is open")
-    stored = json.dumps(list(gov.log.query()))
+    (record,) = gov.log.query()
+    assert "Zed4" not in json.dumps(record)
+    # The shown tail "d4" is looked for in the text fields only: a record id
+    # or a digest is random hexadecimal and holds "d4" about one time in
+    # three, which made this test fail at random until 0.2.0.
+    stored = json.dumps([[c["evidence"], c["describe"]] for c in record["checks"]])
     for text in (stored, json.dumps([r.result.evidence for r in verdict.records])):
         assert "Zed4" not in text and "d4" not in text
         assert "ticket *** is open" in text
@@ -1106,3 +1111,34 @@ def test_joining_many_small_items_stays_fast(output):
     assert time.perf_counter() - started < 1.0
     if output[-1] == "b.co":
         assert result.assessment is Assessment.PARTIAL and "joined" in result.evidence[-1]
+
+
+# ---- 1, follow-up (found while preparing 0.2.0): the cascade tool kept its
+# own exact tie-break, so at a near-tie it reported a verdict the policy
+# does not give, and an undercall rate for a gate the policy does not allow.
+
+
+def test_the_cascade_s_independence_verdict_is_the_policy_s_on_the_whole_grid():
+    from decision_governor.adversarial import cascade
+    from decision_governor.core.results import CheckRecord
+
+    differ = []
+    for error_cost in ERROR_COSTS:
+        for abstention in ABSTENTIONS:
+            policy = policy_for(error_cost, abstention)
+            for score in SCORES:
+                _, verdict = cascade._independence_gate(policy, [(score, error_cost)])
+                record = CheckRecord("c", True, CheckResult(score, 1.0, []), Decision.ALLOW)
+                if verdict is not policy.judge_gate([record], {}):
+                    differ.append((error_cost, abstention, score))
+    assert differ == []
+
+
+def test_the_cascade_reports_no_undercall_for_a_gate_the_policy_stops():
+    from decision_governor.adversarial import cascade
+
+    # Error cost 250, abstention 7.5, score 0.0025: SCALE and ABSTAIN cost
+    # the same to the last digit, so the policy's verdict is ABSTAIN.
+    report = cascade.run(policy_for(250.0, 7.5), [(0.0025, 250.0)], seed=1, n_sims=2000)
+    assert report.params["independence_verdict"] == "abstain"
+    assert report.metrics["undercall_rate"] == 0.0
