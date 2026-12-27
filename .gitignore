@@ -38,3 +38,6 @@ audit_bundle*/
 !.github/skills/decision-governor-contracts/**
 !.github/skills/decision-governor-build-cards/
 !.github/skills/decision-governor-build-cards/**
+
+# Local tool settings
+.claude/
