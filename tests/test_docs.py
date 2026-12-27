@@ -233,10 +233,10 @@ def test_the_0_2_0_cells_for_the_set_a_groups_equal_the_run_on_the_release_code(
     run's per-case table."""
     from benchmarks.v1.stats import fmt_rate
 
-    final = (REPO / "benchmarks" / "v1" / "report-2026-12-26-e0b8b32.md").read_text(
+    final = (REPO / "benchmarks" / "v1" / "report-2026-12-26-768b484.md").read_text(
         encoding="utf-8")
     assert "- library version: 0.2.0\n" in final and "- working tree: clean" in final
-    assert "report-2026-12-26-e0b8b32.md" in _section(_readme(), "Results")
+    assert "report-2026-12-26-768b484.md" in _section(_readme(), "Results")
     cases = []
     for line in final.split("## Per-case results, Set A", 1)[1].splitlines():
         cells = [cell.strip() for cell in line.split("|")]
