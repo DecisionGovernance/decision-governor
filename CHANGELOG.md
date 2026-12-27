@@ -1,10 +1,30 @@
 # Changelog
 
-## [Unreleased]
-Version is 0.2.0.dev0. Registry Amendments 3, 4, 5 and 6 (docs/registry-amendment-3.md,
-docs/registry-amendment-4.md, docs/registry-amendment-5.md, docs/registry-amendment-6.md)
-change frozen contracts or the behaviour of a built-in check; read their
-migration notes before upgrading.
+## [0.2.0] - 2026-12-26
+This release changes behaviour, and most changes make a verdict stricter.
+Read `docs/upgrading-to-0.2.md` before upgrading. Registry Amendments 3, 4, 5
+and 6 (docs/registry-amendment-3.md, docs/registry-amendment-4.md,
+docs/registry-amendment-5.md, docs/registry-amendment-6.md) change frozen
+contracts or the behaviour of a built-in check.
+
+Version 0.1.0 has four defects that are fixed here: a gate could return ALLOW
+for content no check had assessed; exports made with `--redact-costs` kept the
+costs; evidence stored personal data unmasked; and `governor audit verify`
+could print PASS for verdicts it had not recomputed. Each has its own entry
+below. Corrections to the v0.1.0 technical report are in `docs/errata.md`.
+
+The sections below are in the order the work was done, newest first after
+this one. Entries that say "development build" describe states that were
+never released.
+
+### Release preparation (2026-12-26)
+- **Fixed: the cascade tool reported a verdict the policy does not give at a near-tie.** `adversarial/cascade.py` kept its own exact tie-break after Registry Amendment 5. On 10 of 60,000 one-check gates it reported an independence verdict of SCALE where `CVaRPolicy.judge_gate` returns ABSTAIN, and a non-zero `undercall_rate` for a gate the policy does not allow. It now uses the policy's own choice. No gate verdict, record, export or verify result was affected. The recorded G-5 report artifact is unchanged.
+- **Fixed: the NIST AI RMF profile labelled the risk tolerance row GOVERN-4.1.** It is MAP 1.5, "Organizational risk tolerances are determined and documented." (checked against airc.nist.gov on 2026-12-26). The file released with v0.1.0 has the wrong label; a report rendered from it shows `GOVERN-4.1`. The row is now `MAP-1.5`.
+- The cascade is described as what it is: a simultaneous violation test that does not model failures spreading over time. A test shows that violations are counted in the tail where the Clayton copula clusters. The copula is not rotated and no number changed.
+- README rewritten for 0.2.0: a Results section with v0.1.0 and 0.2.0 side by side for every benchmark group, a Limits section, and tests that run or check every code block, link and results cell (`tests/test_docs.py`).
+- New documents: `docs/upgrading-to-0.2.md`, `docs/errata.md`, `docs/concepts.md`, `docs/audit-guide.md`, `docs/roadmap.md`, and issue templates.
+- A test that failed at random (it looked for a two-character string in a record that holds random identifiers) now looks in the text fields only.
+- `.claude/settings.json` is no longer tracked.
 
 ### Changed (behaviour changes)
 - Unassessed is not passed. `CheckResult` gains `assessment` (assessed, partial, not_assessed, not_applicable; last and defaulted). ALLOW now needs at least one deterministic check marked assessed and no selected check marked partial or not_assessed; otherwise the least strict verdict is SCALE. `decided_by` gains `not_assessed`, recorded only when this rule turned an ALLOW into a SCALE.

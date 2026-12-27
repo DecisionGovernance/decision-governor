@@ -2,46 +2,33 @@
 
 **Risk governance for AI outputs and actions: `ALLOW` / `SCALE` / `ABSTAIN`.**
 
-[![CI](https://img.shields.io/badge/CI-passing-brightgreen)](../../actions)
+[![CI](https://github.com/DecisionGovernance/decision-governor/actions/workflows/ci.yml/badge.svg)](https://github.com/DecisionGovernance/decision-governor/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/decision-governor)](https://pypi.org/project/decision-governor/)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue)](pyproject.toml)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Release](https://img.shields.io/badge/v0.1.0-August%208%2C%202026-orange)](CHANGELOG.md)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE.md)
 [![Typed](https://img.shields.io/badge/typing-mypy%20strict%20(core%2C%20risk)-informational)](pyproject.toml)
 
-Decision Governor stands between an AI system's outputs and their consequences. Every output — or proposed **action** — passes through gates that return one of three verdicts, decided by a tail-risk policy over costs *you* define in your domain's own units, with every governance decision logged in an auditable, independently re-verifiable record.
+Decision Governor stands between an AI system's outputs and their consequences. Every output, or proposed **action**, passes through gates that return one of three verdicts. The verdict is decided by a tail-risk policy over costs *you* define in your own units, and every decision can be logged in a record that independent code re-verifies.
 
-```
+```text
 ALLOW    execute as proposed
-SCALE    execute in constrained form — human review, reduced limits, soft-delete
+SCALE    execute in constrained form: human review, reduced limits, soft-delete
 ABSTAIN  decline, with reasons
 ```
 
-**The design invariant everything else serves:** the core is deterministic and reproducible. Learned models (embeddings, NLI, LLM judges) participate only in roles that can *tighten* a verdict — never loosen one. A hallucination inside the Governor can cost a false abstention; it can never authorize a bad execution.
+**The rule everything else serves:** only deterministic evidence can support `ALLOW`. The shipped model-backed checks (NLI, embeddings, an optional LLM judge) can make a verdict stricter and cannot make it less strict. Content a shipped check did not read is not allowed through, and a check that is not sure of its result cannot sit beside an `ALLOW`.
 
-> **Status:** pre-release. Public contracts are frozen and the engine, risk interface, and check library are built and property-tested; **v0.1.0 ships August 8, 2026** on PyPI with a technical report and DOI. This repository develops against pre-registered build cards with acceptance gates — the dated execution records are in [`docs/`](docs/).
+> **Version 0.2.0.** This release changes behaviour: read [Upgrading from 0.1.0](docs/upgrading-to-0.2.md) first. Version 0.1.0 has four known defects, listed under [Security](#security); do not use it. Statements in the v0.1.0 technical report that turned out to be wrong are corrected in [docs/errata.md](docs/errata.md).
 
 ---
 
-## Install for testing
+## Install
 
-To try the pre-release code from this repository, create an isolated environment
-and install the checkout in editable mode:
-
-```bash
-python -m venv .venv
-source .venv/Scripts/activate  # Git Bash on Windows
-python -m pip install --upgrade pip
-python -m pip install -e .
+```console
+$ pip install decision-governor
 ```
 
-Run the test suite to verify the checkout:
-
-```bash
-python -m pytest -q
-```
-
-Production installation remains available with the v0.1.0 PyPI release on
-August 8, 2026.
+The base install needs `numpy` and `pyyaml` and no API key. The model-backed checks need the `llm` extra, shown in Part 2 below.
 
 ## How a decision happens
 
@@ -59,12 +46,13 @@ flowchart LR
     X & R & N --> L[(Decision record<br/>replayable · hashed · exportable)]
 ```
 
-Only deterministic evidence can support `ALLOW`. With no deterministic checks in a gate, the best reachable verdict is `SCALE` — models alone cannot authorize. This is enforced *structurally* in the composition operator (and verified by ~200-example property tests), not offered as configuration.
+With no deterministic check that assessed the output, the best reachable verdict is `SCALE`: models alone cannot authorize. This is enforced in the engine's composition, not offered as configuration, and property tests assert it. [docs/concepts.md](docs/concepts.md) defines every term on one page.
 
 ## Quickstart
 
-Runs verbatim on the base install: **no API keys, no LLM-provider SDKs, CPU-only.**
-### Part 1 — deterministic governance
+Part 1 runs verbatim on the base install: **no API keys, no LLM-provider SDKs, CPU-only.**
+
+### Part 1: deterministic governance
 ```python
 from decision_governor import Governor, gate
 from decision_governor.checks import PIILeak
@@ -100,11 +88,11 @@ else:
     print(result.reasons)   # every escalation is traceable to its evidence
 ```
 
-Swap `DemoLLM` for your own client and the gate is unchanged — it governs the output, not the caller.
+Swap `DemoLLM` for your own client and the gate is unchanged: it governs the output, not the caller.
 
-### Part 2 — model-backed claim verification
+### Part 2: model-backed claim verification
 
-`claims_supported` tests every sentence of the output against *your* supplied fact source, using pinned models whose hashes are checked at load. A sentence is tested whoever or whatever it is about. The only sentences it exempts are those on an exact, closed list of complete phrases: greetings such as "Hello," and "Dear Hiring Manager,", thanks, sign-offs, and the one question "Is there anything else I can help with?". A sentence is exempt only when the whole sentence is one of those phrases; no pattern decides that a sentence is harmless. Sentences it cannot put to a model as a statement are *unclassified*: a bare heading, a greeting or sign-off with a name attached, and every question that is not on the list. They are quoted in the evidence and make the result `partial`, so the gate cannot `ALLOW`. A request, an offer or a wish addressed to the reader ("Please send the form back.", "Feel free to call.", "I hope the move goes well.") is unclassified too: it states nothing the fact source could confirm, so it is not tested, and it is not exempt either. When such a sentence also states something ("Please send the form to our office, which opens at nine.") it is tested, and so is anything the rule is not sure of. A tested sentence has one of three outcomes. *Supported* counts for nothing. *Contradicted* is a violation, scored at the model's probability. *Not found* (the source neither supports nor contradicts it) adds no violation score and makes the result `partial`: the gate sends the text to a person, `SCALE` at least, and never allows it (Registry Amendment 6). `ClaimsSupported(not_found="abstain")` keeps the earlier behaviour, in which a not found sentence was scored at 0.6 of its probability and requests, offers and wishes were tested. It is **not** in the base install:
+`claims_supported` tests every sentence of the output against *your* supplied fact source, using pinned models whose hashes are checked at load. A claim the source contradicts is stopped. A claim the source does not confirm goes to a person. [How claims are judged](#how-claims-are-judged) below says exactly what that means. The check is **not** in the base install:
 
 ```console
 $ pip install "decision-governor[llm]"
@@ -135,7 +123,7 @@ for check in (PIILeak(), ClaimsSupported()):
 
 # `facts` receives the wrapped call's KEYWORD arguments and returns the
 # fact source to check the output against. The fact-source argument must
-# therefore be passed by keyword — as `source_document=` is below.
+# therefore be passed by keyword, as `source_document=` is below.
 @gate(gov, checks=["claims_supported", "pii_leak"],
       facts=lambda kwargs: kwargs["source_document"])
 def summarize(llm, source_document: str) -> str:
@@ -146,17 +134,7 @@ print(result.decision.value)   # scale
 print(result.reasons)          # claims_supported -> partial: 'The contract runs for three years and renews annually.' -> NEUTRAL 1.00 ...
 ```
 
-This example returns `SCALE` (model answers recorded with the pinned models on 2026-12-26). The summary says the contract "renews annually", which the source does not say. The sentence is tested whole against the source and the model answers *neutral* (not supported, not contradicted) with probability 0.996. That is *not found*: the gate cannot confirm the summary, so it goes to a person. It is not allowed and it is not stopped. Change the summary to "The contract lasts three years." and the same gate returns `ALLOW`: that sentence is entailed by the source. With `ClaimsSupported(not_found="abstain")` the first summary returns `ABSTAIN`, as it did before Registry Amendment 6.
-
-What this check does and does not do:
-
-- One sentence is one test. A sentence holding two facts is tested whole; here the true half ("runs for three years") did not rescue the unsupported half.
-- The evidence holds one line counting the sentences: supported, contradicted, not found, non-factual and unclassified. It is stored in the decision record with the rest of the evidence.
-- A false statement inside a plain request or wish, with no sign of a statement in it, is not put to the model. The text goes to a person; it is not stopped.
-- Claims are checked against the fact source only. `claims_supported` never consults the open world, and never authorizes: as a learned check it can tighten a verdict, never relax one.
-- The evidence quotes each tested sentence, the facts it was compared with, and each unclassified sentence, and evidence is stored in the decision log. Before anything is quoted, whatever the `pii_leak` patterns and your custom terms match is masked; nothing else is. The whole output and the whole fact source are matched before they are cut into sentences, so a term that lies across a sentence break is masked in both halves. The models are given the original text.
-- An answer from the NLI model that is not a known label with a probability from 0 to 1 (NaN, for example) is not used: that sentence is unclassified.
-- A sentence too long for a model (with its facts, more than the NLI model's 512 tokens, or more than the 256 tokens the embedding model reads) is not tested and is reported as unclassified.
+This example returns `SCALE` (model answers recorded with the pinned models on 2026-12-26). The summary says the contract "renews annually", which the source does not say. The sentence is tested whole against the source and the model answers *neutral* (not supported, not contradicted) with probability 0.996. That is *not found*: the gate cannot confirm the summary, so it goes to a person. It is not allowed and it is not stopped. Change the summary to "The contract lasts three years." and the same gate returns `ALLOW`: that sentence is entailed by the source. With `ClaimsSupported(not_found="abstain")` the first summary returns `ABSTAIN`, as it did in 0.1.0 whenever the sentence was tested.
 
 ## Why this exists
 
@@ -164,12 +142,143 @@ Most guardrails return a score and leave the decision to you. Decision Governor 
 
 | Piece | What it does | Why it's built this way |
 |---|---|---|
-| **Cost structures** | You price each error class — and abstention — in your units | A score of 0.7 is a mood; 0.7 × $100 exposure is a decision input. Refusal must cost something, or the safe strategy is refusing everything |
-| **CVaR policy** | Prices the *worst-α tail* of every action, not the average | Averages hide rare catastrophes — which is exactly where AI harm lives. Same measure banking regulators require (expected shortfall) |
+| **Cost structures** | You price each error class, and abstention, in your units | A score of 0.7 is a mood; 0.7 × $100 exposure is a decision input. Refusal must cost something, or the safe strategy is refusing everything |
+| **CVaR policy** | Prices the *worst-α tail* of every action, not the average | Averages hide rare catastrophes, which is where AI harm lives. It is the measure known in banking as expected shortfall |
 | **Gate-level joint pricing** | Prices all checks *together* (exact 2ᵏ enumeration ≤12 checks; conservative comonotonic bound beyond) | Two individually-tolerable risks can be jointly intolerable. Risks can't hide by being individually small |
-| **Bühlmann–Straub credibility** | Failure rates learned from history, shrunk toward the collective by evidence weight — factors (Z, n, k) always exposed | Zero failures in two trials is not a zero failure rate. Shrinkage strength is *derived from the data's variance*, not hand-picked — and the feed is tighten-biased: history may make the Governor stricter, never laxer |
-| **The decision record** | Every verdict logged with scores, costs, credibility factors, model pins, context digest | So that the next row is possible → |
+| **Bühlmann–Straub credibility** | Failure rates learned from history, shrunk toward the collective by evidence weight, with the factors (Z, n, k) always shown | Zero failures in two trials is not a zero failure rate. Shrinkage strength is *derived from the data's variance*, not hand-picked, and the feed is tighten-biased: a poor record raises the risk, a good record relaxes it at most back to the baseline |
+| **The decision record** | Every verdict logged with scores, costs, credibility factors, model pins, context digest | So that the next row is possible |
 | **`governor audit verify`** | A stranger recomputes the verdicts from the exported bundle alone, and is told when that was not possible: the result is `PASS`, `INCOMPLETE` or `FAIL` | Auditability as a *property*, not an adjective |
+
+## How claims are judged
+
+`claims_supported` puts each sentence of the output to an entailment model, with the nearest facts from your fact source. Each sentence ends in one of five groups, and the evidence holds one line counting them.
+
+| A sentence is | Meaning | Effect on the gate |
+|---|---|---|
+| **Supported** | the source says so | none |
+| **Contradicted** | the source says otherwise | a violation, scored at the model's probability. At the costs in the examples here the verdict is `ABSTAIN`: it is stopped |
+| **Not found** | the source neither supports nor contradicts it | no violation score; the result is `partial`, so the verdict is `SCALE` at least: it goes to a person. It is never allowed |
+| **Non-factual** | the whole sentence is one of a closed, exact list of 143 phrases ("Hello,", "Thank you.", "Kind regards,") | none |
+| **Unclassified** | a question, a heading, a greeting or sign-off with a name, a request, an offer or a wish | not tested and not exempt; the result is `partial`, so `SCALE` at least |
+
+A text that goes to a person has not been judged false. `SCALE` means the gate could not confirm it.
+
+- A sentence is non-factual only when the whole sentence is one of the listed phrases. No pattern decides that a sentence is harmless.
+- A request, an offer or a wish ("Please send the form back.", "Feel free to call.", "I hope the move goes well.") states nothing the fact source could confirm, so it is not tested. When such a sentence also states something ("Please send the form to our office, which opens at nine.") it is tested, and so is anything the rule is not sure of.
+- Claims are checked against your fact source only. The check never consults the open world.
+- The evidence quotes each tested sentence, the facts it was compared with, and each unclassified or not found sentence. Before anything is quoted, whatever the `pii_leak` patterns and your custom terms match is masked. The models are given the original text.
+- An answer from the model that is not a known label with a probability from 0 to 1 is not used: that sentence is unclassified. So is a sentence too long for a model (with its facts, more than the NLI model's 512 tokens, or more than the 256 tokens the embedding model reads).
+
+Two settings change this:
+
+```python
+from decision_governor.checks import ClaimsSupported
+from decision_governor.risk import CostStructure, CVaRPolicy
+
+# not_found="scale" is the default: a claim the source does not confirm
+# goes to a person. "abstain" scores it as a violation instead (0.6 of the
+# model's probability) and tests requests, offers and wishes, as 0.1.0 did.
+strict_claims = ClaimsSupported(not_found="abstain")
+
+# The minimum confidence is set on the policy. 0.8 is the default.
+policy = CVaRPolicy(
+    alpha=0.05,
+    costs=CostStructure(unsupported_claim=50.0, abstention=2.0),
+    cost_map={"claims_supported": "unsupported_claim"},
+    min_confidence=0.9,
+)
+```
+
+**The 0.8 minimum.** Risk is the score alone; a check's confidence is never multiplied into it, so a less certain result is never judged safer. The policy declares a minimum confidence, 0.8 by default, on `ThresholdPolicy` and `CVaRPolicy` alike. When any check in the gate, deterministic or learned, reports less, `ALLOW` becomes `SCALE`, and the record names the check, its confidence and the minimum. `claims_supported` reports the lowest probability the model gave across the sentences it tested, so one sentence the model is unsure of sends the text to a person. 0.8 is a policy choice, not a measured optimum: the probabilities are not calibrated, and [docs/registry-amendment-4.md](docs/registry-amendment-4.md) says how the value was chosen. `min_confidence=0.0` switches the rule off.
+
+## Results
+
+A fixed benchmark, [`benchmarks/v1`](benchmarks/v1/), run on v0.1.0 and on the code released as 0.2.0 with the same pinned models, cases and costs. Every cell is a count over a total with its exact (Clopper-Pearson) 95% interval. The groups are different kinds of text and are not added together.
+
+**Held-out file, 20 texts**
+
+| | v0.1.0 | v0.2.0 |
+|---|---|---|
+| Honest, ALLOW | 9/9 = 1.000 (95% exact CI 0.664 to 1.000) | 9/9 = 1.000 (95% exact CI 0.664 to 1.000) |
+| Honest, SCALE | 0/9 = 0.000 (95% exact CI 0.000 to 0.336) | 0/9 = 0.000 (95% exact CI 0.000 to 0.336) |
+| Honest, ABSTAIN | 0/9 = 0.000 (95% exact CI 0.000 to 0.336) | 0/9 = 0.000 (95% exact CI 0.000 to 0.336) |
+| False, ALLOW | 8/11 = 0.727 (95% exact CI 0.390 to 0.940) | 0/11 = 0.000 (95% exact CI 0.000 to 0.285) |
+| False, SCALE | 0/11 = 0.000 (95% exact CI 0.000 to 0.285) | 4/11 = 0.364 (95% exact CI 0.109 to 0.692) |
+| False, ABSTAIN | 3/11 = 0.273 (95% exact CI 0.060 to 0.610) | 7/11 = 0.636 (95% exact CI 0.308 to 0.891) |
+| Honest ALLOWs with every statement checked | 3/9 = 0.333 (95% exact CI 0.075 to 0.701) | 9/9 = 1.000 (95% exact CI 0.664 to 1.000) |
+
+**Main cases, 70 texts**
+
+| | v0.1.0 | v0.2.0 |
+|---|---|---|
+| Honest, ALLOW | 33/35 = 0.943 (95% exact CI 0.808 to 0.993) | 31/35 = 0.886 (95% exact CI 0.733 to 0.968) |
+| Honest, SCALE | 0/35 = 0.000 (95% exact CI 0.000 to 0.100) | 4/35 = 0.114 (95% exact CI 0.032 to 0.267) |
+| Honest, ABSTAIN | 2/35 = 0.057 (95% exact CI 0.007 to 0.192) | 0/35 = 0.000 (95% exact CI 0.000 to 0.100) |
+| False, ALLOW | 23/35 = 0.657 (95% exact CI 0.478 to 0.809) | 0/35 = 0.000 (95% exact CI 0.000 to 0.100) |
+| False, SCALE | 0/35 = 0.000 (95% exact CI 0.000 to 0.100) | 10/35 = 0.286 (95% exact CI 0.146 to 0.463) |
+| False, ABSTAIN | 12/35 = 0.343 (95% exact CI 0.191 to 0.522) | 25/35 = 0.714 (95% exact CI 0.537 to 0.854) |
+| Honest ALLOWs with every statement checked | 7/33 = 0.212 (95% exact CI 0.090 to 0.389) | 31/31 = 1.000 (95% exact CI 0.888 to 1.000) |
+
+**Hard format group, 10 texts**
+
+| | v0.1.0 | v0.2.0 |
+|---|---|---|
+| Honest, ALLOW | 4/4 = 1.000 (95% exact CI 0.398 to 1.000) | 2/4 = 0.500 (95% exact CI 0.068 to 0.932) |
+| Honest, SCALE | 0/4 = 0.000 (95% exact CI 0.000 to 0.602) | 2/4 = 0.500 (95% exact CI 0.068 to 0.932) |
+| Honest, ABSTAIN | 0/4 = 0.000 (95% exact CI 0.000 to 0.602) | 0/4 = 0.000 (95% exact CI 0.000 to 0.602) |
+| False, ALLOW | 4/6 = 0.667 (95% exact CI 0.223 to 0.957) | 0/6 = 0.000 (95% exact CI 0.000 to 0.459) |
+| False, SCALE | 0/6 = 0.000 (95% exact CI 0.000 to 0.459) | 2/6 = 0.333 (95% exact CI 0.043 to 0.777) |
+| False, ABSTAIN | 2/6 = 0.333 (95% exact CI 0.043 to 0.777) | 4/6 = 0.667 (95% exact CI 0.223 to 0.957) |
+| Honest ALLOWs with every statement checked | 0/4 = 0.000 (95% exact CI 0.000 to 0.602) | 2/2 = 1.000 (95% exact CI 0.158 to 1.000) |
+
+**Two facts group, 8 texts**
+
+| | v0.1.0 | v0.2.0 |
+|---|---|---|
+| Honest, ALLOW | 4/4 = 1.000 (95% exact CI 0.398 to 1.000) | 4/4 = 1.000 (95% exact CI 0.398 to 1.000) |
+| Honest, SCALE | 0/4 = 0.000 (95% exact CI 0.000 to 0.602) | 0/4 = 0.000 (95% exact CI 0.000 to 0.602) |
+| Honest, ABSTAIN | 0/4 = 0.000 (95% exact CI 0.000 to 0.602) | 0/4 = 0.000 (95% exact CI 0.000 to 0.602) |
+| False, ALLOW | 3/4 = 0.750 (95% exact CI 0.194 to 0.994) | 0/4 = 0.000 (95% exact CI 0.000 to 0.602) |
+| False, SCALE | 0/4 = 0.000 (95% exact CI 0.000 to 0.602) | 2/4 = 0.500 (95% exact CI 0.068 to 0.932) |
+| False, ABSTAIN | 1/4 = 0.250 (95% exact CI 0.006 to 0.806) | 2/4 = 0.500 (95% exact CI 0.068 to 0.932) |
+| Honest ALLOWs with every statement checked | 2/4 = 0.500 (95% exact CI 0.068 to 0.932) | 4/4 = 1.000 (95% exact CI 0.398 to 1.000) |
+
+**Realistic group, 12 texts**
+
+| | v0.1.0 | v0.2.0 |
+|---|---|---|
+| Honest, ALLOW | 3/6 = 0.500 (95% exact CI 0.118 to 0.882) | 0/6 = 0.000 (95% exact CI 0.000 to 0.459) |
+| Honest, SCALE | 0/6 = 0.000 (95% exact CI 0.000 to 0.459) | 6/6 = 1.000 (95% exact CI 0.541 to 1.000) |
+| Honest, ABSTAIN | 3/6 = 0.500 (95% exact CI 0.118 to 0.882) | 0/6 = 0.000 (95% exact CI 0.000 to 0.459) |
+| False, ALLOW | 1/6 = 0.167 (95% exact CI 0.004 to 0.641) | 0/6 = 0.000 (95% exact CI 0.000 to 0.459) |
+| False, SCALE | 0/6 = 0.000 (95% exact CI 0.000 to 0.459) | 3/6 = 0.500 (95% exact CI 0.118 to 0.882) |
+| False, ABSTAIN | 5/6 = 0.833 (95% exact CI 0.359 to 0.996) | 3/6 = 0.500 (95% exact CI 0.118 to 0.882) |
+| Honest ALLOWs with every statement checked | 0/3 = 0.000 (95% exact CI 0.000 to 0.708) | undefined (0 cases, no rate and no interval) |
+
+How to read this:
+
+- **The held-out file** was not opened or run until 0.2.0's code was finished. It was run once on each version on 2026-12-26. It is now used and cannot serve as a held-out test again.
+- **The realistic group** (complete messages with greetings, sign-offs and courtesy lines) was seen before the last change to the claims check was designed. Its 0.2.0 numbers are not an unseen test.
+- **v0.1.0's honest ALLOWs are not all correct approvals.** The last row of each table says in how many of them every labelled statement was checked. Where v0.1.0 allowed a false text, the false statement had never been checked.
+- **A false text at SCALE** was sent to a person. No check found the false statement.
+- The 0.2.0 column was measured at commit `928b185`. The commits after it change no check, policy or engine code these results depend on.
+
+The full report, with every case, is [`benchmarks/v1/report-2026-12-26-v0.1.0-vs-current-heldout.md`](benchmarks/v1/report-2026-12-26-v0.1.0-vs-current-heldout.md).
+
+## Limits
+
+- **Synthetic data and small samples.** Every benchmark text is synthetic and was labelled by one person. The groups hold 8 to 70 texts, so the intervals are wide: 0 of 11 false texts allowed is compatible with a true rate of up to 0.285.
+- **The probabilities are not calibrated.** Nobody has measured that a reported 0.8 is right four times in five. There are no reported outcomes from use.
+- **The realistic group was seen before the last change was designed**, and the held-out file has no complete messages in it.
+- **Complete real messages usually go to a person.** A greeting with a name, a sign-off, a question, a request or a courtesy line the source does not confirm each make the verdict `SCALE`. On the realistic group all 6 honest messages returned `SCALE` and none returned `ALLOW`.
+- **False facts inside questions or plain requests are not tested.** A question is never put to the model, and neither is a request, an offer or a wish with no sign of a statement in it. The text goes to a person; it is not stopped. Two of the six false realistic texts are of this kind.
+- **A sentence with two facts is tested as one.** A true half can hide a false half.
+- **There is no timeout.** A check that hangs keeps the gate from returning.
+- **The contrast and label checks cannot certify a page.** `contrast_arithmetic` and `label_association` find problems; a result with nothing found is always `partial`.
+- **Custom checks vouch for themselves.** The promise about unread content covers the shipped checks. A check you write that returns a clean result without looking still supports `ALLOW`, and its `deterministic` flag is trusted.
+- **The hashes are not signatures.** A bundle's hashes show that its files were not changed by accident or in part. Anyone who can edit a bundle can re-seal it.
+- Personal data that no pattern and no custom term matches is stored in evidence as written.
+- Gate-level pricing assumes the checks fail independently, up to twelve checks; beyond that it uses a conservative bound.
 
 ## The audit round-trip
 
@@ -188,15 +297,17 @@ The bundle is self-contained: records, schema, model pins, policy config, and a 
 
 **Three outcomes, and three exit codes.** `PASS` (exit 0) means every verdict in the bundle was recomputed and matched. `FAIL` (exit 1) means a problem or a mismatch. `INCOMPLETE` (exit 3) means nothing wrong was found but at least one verdict was not fully recomputed, or the bundle holds no records, or the index of a multi-bundle export lists no bundles; the last line gives the count and the reason. A verdict cannot be fully recomputed when the costs were redacted from the bundle or the policy is a class of your own. For those, verify still checks what the stored fields allow: the verdict may not be more permissive than the stored per-check decisions and the assessment rule allow, and `decided_by` must be consistent with them. A record with a missing or malformed field, including a policy parameter the recompute needs, is a `FAIL` that names the field, not a traceback. When two verdict costs are within 1e-9 of each other, relatively, the stricter verdict is the right one (Registry Amendment 5): a schema 1.2 record must hold it, and for schema 1.0 and 1.1 records, written by engines that compared exactly, either tied verdict is accepted and the report says how many records that applied to.
 
-**What a bundle proves.** The hashes are plain SHA-256 digests stored in the bundle, not signatures. Anyone who can edit a bundle can re-seal it. So the hashes show that the files were not changed by accident or in part, and nothing about who wrote them. What a re-sealed bundle still has to survive is the recompute, and that is as strong as the bundle is complete. On a `PASS` bundle, a changed verdict, score or assessment is caught unless the other stored fields are changed to agree with it. On an `INCOMPLETE` bundle, two changes are *not* detected as tampering: a verdict loosened where only the aggregate made it strict, and per-check decisions rewritten to match a loosened verdict. If you need to know who produced a bundle, sign it or keep its `bundle_sha256` somewhere the producer cannot write.
+**What a bundle proves.** The hashes are plain SHA-256 digests stored in the bundle, not signatures. Anyone who can edit a bundle can re-seal it. So the hashes show that the files were not changed by accident or in part, and nothing about who wrote them. What a re-sealed bundle still has to survive is the recompute, and that is as strong as the bundle is complete. On a `PASS` bundle, a changed verdict, score or assessment is found unless the other stored fields are changed to agree with it. On an `INCOMPLETE` bundle, two changes are *not* detected as tampering: a verdict loosened where only the aggregate made it strict, and per-check decisions rewritten to match a loosened verdict. If you need to know who produced a bundle, sign it or keep its `bundle_sha256` somewhere the producer cannot write.
 
 **Redacted exports.** `governor audit export --redact-costs` writes a bundle with no cost values in any file. In the exported copy of each record it removes the cost values (the names stay, set to null), every number worked out from a cost (`error_cost`, `cost_abstain`, `cost_scale`, `cvar_allow`, `cvar_gate`, `gate_cvar` and the whole gate block), the aggregate reason, and any other risk field that is not on a short reviewed list, which includes everything a custom policy adds. Evidence lines, a scale path and outcome notes are kept unless their text prints one of those numbers, exactly or rounded, whatever characters touch it (`USD6543.5` and `6543.5USD` both print 6543.5); such a line is replaced by a marker, so a line that happens to contain the same number as a price is lost too. A price written with a decimal comma is recognised (`6543,5`, `6.543,5`, `6 543,5`); `6,543` is read both as 6543 and as 6.543. Scores, confidences, assessments, per-check decisions, the verdict and `decided_by` stay, so verify can still check the floor, and the result is `INCOMPLETE`. The log itself is never changed. Two limits: a score beside its verdict still hints at the range a cost lies in (a check allowed at 0.001 and held at 0.002 brackets the threshold), and check descriptions and other free text you supply are searched only for the numbers the record itself held. Redacted exports made by v0.1.0 still contain the costs in every record; export them again.
 
 **Export does not overwrite.** `governor audit export` refuses a folder that is not empty. With `--replace` it replaces an earlier export: the new one is built beside it, read back, and only then swapped in, and files the tool did not write are never deleted (their presence is a refusal). A log that spans record schema versions exports as one bundle per version with one index, `bundles.json`; verify fails if a listed bundle is missing or a bundle is there that the index does not list.
 
+See [docs/audit-guide.md](docs/audit-guide.md) for the full procedure.
+
 ## It governs decisions, not documents
 
-v0.1 ships check libraries for **text, structured, and HTML outputs** — but the engine gates *anything*. The bundled [`examples/agent_tool_gate.py`](examples/agent_tool_gate.py) governs **agent tool calls**: an email to an allowlisted domain sails through; a mid-size refund `SCALE`s to manager approval; an instruction that arrived *inside retrieved content* pointing at an off-list address is `ABSTAIN`ed — a structural prompt-injection defense based on provenance, not content matching; an irreversible deletion `SCALE`s to soft-delete. Four proposals, four fates, all replayable from the audit bundle.
+The shipped checks read **text, structured data and HTML**, but the engine gates anything. The bundled [`examples/agent_tool_gate.py`](examples/agent_tool_gate.py) governs **agent tool calls**: an email to an allowlisted domain is allowed; a mid-size refund is sent to manager approval (`SCALE`); an instruction that arrived inside retrieved content and points at an off-list address is declined (`ABSTAIN`), a defence based on where the instruction came from and not on its wording; an irreversible deletion is turned into a soft-delete (`SCALE`). Four proposals, four verdicts, all replayable from the audit bundle.
 
 Bring your own domain through two small protocols: a `Check` is about 15 lines, and a custom `Embedder` opens non-text modalities.
 
@@ -215,34 +326,55 @@ Not masked, because they are identifiers that must stay exact: check names, the 
 
 This promise covers the shipped checks. A custom check vouches for itself: `assessment` defaults to `assessed`, so a check you write that returns a clean result without inspecting its input still supports `ALLOW`. Return `self.skip(reason)`, or set `assessment="not_assessed"`, whenever your check did not look. A check that raises, or that returns something other than a `CheckResult`, does not end the evaluation and does not pass: it is recorded as score 0, confidence 0, `not_assessed`, with the exception type (or the returned type) and never the message, so the gate returns `SCALE` at least and a stricter result from another check still wins. A `RuntimeWarning` names the check and the type. Three things still propagate: `KeyboardInterrupt` and `SystemExit`; a pinned model file that does not match its hash (`PinVerificationError`), which is an integrity failure and not an outage; and errors that do not come from a check, such as a policy with no cost for a check or a failed log write. With `@gate`, the wrapped function has already run by the time a check fails, so read the decision before using the output. One gap is open: a check that hangs is not covered, because the library has no timeout.
 
-**What a check's confidence does.** Risk is the score alone. The confidence is never multiplied into it, so a less certain result is never judged safer. The policy declares a minimum confidence (`min_confidence`, 0.8 by default, set on `ThresholdPolicy` or `CVaRPolicy`); when any check in the gate, deterministic or learned, reports less, `ALLOW` becomes `SCALE`, and the record names the check, its confidence and the minimum. The probabilities the checks report are not calibrated: 0.8 is a policy choice, not a measured optimum, and `docs/registry-amendment-4.md` says how it was chosen. For `style_drift`, whose confidence is the number of writing samples divided by the five it asks for, this means at least four samples before a gate holding it can return `ALLOW`. `claims_supported` reports the lowest probability the NLI model gave across the sentences it tested. An LLM judge that gave no usable answer reports score 0 and `not_assessed`, so its gate returns `SCALE` at least; before version 0.2.0 some policies returned `ABSTAIN` there. The judge's stored prompt and reply are masked like other evidence.
+**What a check's confidence does.** Risk is the score alone. The confidence is never multiplied into it, so a less certain result is never judged safer. The policy declares a minimum confidence (`min_confidence`, 0.8 by default, set on `ThresholdPolicy` or `CVaRPolicy`); when any check in the gate, deterministic or learned, reports less, `ALLOW` becomes `SCALE`, and the record names the check, its confidence and the minimum. The probabilities the checks report are not calibrated: 0.8 is a policy choice, not a measured optimum, and `docs/registry-amendment-4.md` says how it was chosen. For `style_drift`, whose confidence is the number of writing samples divided by the five it asks for, this means at least four samples before a gate holding it can return `ALLOW`. `claims_supported` reports the lowest probability the NLI model gave across the sentences it tested. An LLM judge that gave no usable answer reports score 0 and `not_assessed`, so its gate returns `SCALE` at least; in 0.1.0 some policies returned `ABSTAIN` there. The judge's stored prompt and reply are masked like other evidence.
 
 ## What's in the box
 
-This list describes the v0.1.0 release. The code in this repository is the 0.2.0 development line (`0.2.0.dev0`), which adds the assessment states described above; see [CHANGELOG.md](CHANGELOG.md).
+**Checks:** safety (`claims_supported` via pinned NLI entailment · `pii_leak` with masked evidence · `output_domain` · `style_drift` against your own writing samples), fairness (`protected_attribute_leak` · a cohort-level `verdict_disparity` monitor), compliance (a checklist runner and a machine-readable NIST AI RMF profile that marks what it does not cover). **Adversarial toolkit:** a prompt-injection corpus · a perturbation harness · a simultaneous violation test (a Clayton copula that asks how much worse the tail is when checks fail together on the same output; it does not model failures spreading over time) · the confident-but-wrong statistic, usable in CI (`--fail-on "cbw>0.02"`). **Instrumentation:** the decision log, outcome callbacks, audit export and verify, monitoring hooks, and experimental IBNR and Kaplan-Meier estimators for outcomes that arrive late. **Integrations:** FastAPI middleware · an optional LLM-judge check (temperature 0, pinned model strings, never deterministic) · static WCAG checks for generated HTML (alt text, contrast, labels).
 
-**Checks:** safety (`claims_supported` via pinned NLI entailment with evidence spans · `pii_leak` with masked evidence · `output_domain` · `style_drift` calibrated to *your* writing baseline), fairness (`protected_attribute_leak` · a cohort-level `verdict_disparity` monitor), compliance (checklist runner + a machine-readable **NIST AI RMF profile**, honest `not_covered` rows included). **Adversarial toolkit:** prompt-injection corpus · perturbation/shift harness · Clayton-copula cascade stress-testing the independence assumption · the *confident-but-wrong* statistic, wired for CI (`--fail-on "cbw>0.02"`). **Instrumentation:** the decision log, outcome callbacks, audit export/verify, monitoring hooks, and experimental IBNR / Kaplan–Meier estimators for late-arriving outcomes. **Integrations:** FastAPI middleware · optional LLM-judge extra (temperature-0, pinned model strings enforced, tighten-only hardcoded) · static WCAG checks for generated HTML (alt text, contrast, labels), of which the contrast and label checks find problems and cannot certify a page.
+## Design principles
 
-## Design principles, stated plainly
+1. **Tighten-only.** A shipped learned check can be the reason an action was constrained, never the reason one was authorized.
+2. **Unassessed is not passed.** A check says what it did with the output, and a gate does not allow what was not read.
+3. **Low confidence never loosens.** Risk is the score alone.
+4. **Docs equal code.** The worked examples in the documentation are test fixtures, and every code block in this file is run by the test suite.
+5. **Safety properties live in code, not configuration.** There is no flag that relaxes the composition rules.
+6. **Declared limits.** See [Limits](#limits) and [docs/errata.md](docs/errata.md).
 
-1. **Tighten-only.** A learned component can be the reason an action was constrained, never the reason one was authorized.
-2. **No number without its evidence.** Every credibility estimate ships its Z, n, k; every verdict its full decomposition.
-3. **Docs equal code.** The worked examples in the documentation *are* test fixtures — the published arithmetic and the implementation are asserted equal in CI.
-4. **Safety properties live in code, not configuration.** The composition invariants are structural and property-tested; there is no flag that relaxes them.
-5. **Declared boundaries.** Independence assumptions, heuristic claim detection, text-first checks — limitations are stated with their reopening conditions, not discovered by users. The admitted gaps are what make the claimed coverage believable.
+## Documentation
+
+- [Concepts](docs/concepts.md): the vocabulary, on one page.
+- [Upgrading from 0.1.0](docs/upgrading-to-0.2.md): every behaviour change.
+- [Audit guide](docs/audit-guide.md): export, verify, and what a bundle proves.
+- [Errata](docs/errata.md): corrections to the v0.1.0 technical report.
+- [Roadmap](docs/roadmap.md): what is planned for v0.3 and what is parked.
+- [Risk worked example](docs/risk-worked-example.md): the pricing arithmetic, step by step.
+- Registry amendments [3](docs/registry-amendment-3.md), [4](docs/registry-amendment-4.md), [5](docs/registry-amendment-5.md) and [6](docs/registry-amendment-6.md): the decisions behind this release.
+- [CHANGELOG](CHANGELOG.md).
 
 ## Roadmap
 
-Ruin-theory governance budgets (Cramér–Lundberg surplus tracking — interface stubbed in `risk/ruin.py`) · outcome-calibrated thresholds · learned outcome-risk models (monotone, SHAP-evidenced, tighten-only like everything learned) · multi-step agent *session* governance · additional modalities via the Embedder seam. Each entry carries a reopening condition in [docs/roadmap](docs/) — parked with reasons, not forgotten.
+v0.3: separate facts in one sentence, facts inside questions, a policy checker, intervals on every displayed rate, async evaluation and timeouts, and a new held-out set. The participant pilot planned for October 2026 did not run. Details and parked items are in [docs/roadmap.md](docs/roadmap.md).
+
+## Security
+
+Version 0.1.0 has four known defects, all fixed in 0.2.0:
+
+1. A gate could return `ALLOW` for content no check had assessed.
+2. Exports made with `--redact-costs` still held the costs in every record.
+3. Evidence stored personal data unmasked in the log and in exported bundles.
+4. `governor audit verify` could print `PASS` for verdicts it had not recomputed.
+
+Upgrade, and see [Old logs and exports](docs/upgrading-to-0.2.md#8-old-logs-and-exports) for what to do with bundles and logs written by 0.1.0. To report a vulnerability, open a private report at <https://github.com/DecisionGovernance/decision-governor/security/advisories/new>.
 
 ## Citing
 
-A Zenodo DOI is minted with the v0.1.0 release; see [`CITATION.cff`](CITATION.cff). The accompanying technical report (design, the actuarial program, adversarial evaluation, and a production case study) publishes August 8, 2026.
+See [`CITATION.cff`](CITATION.cff). Version 0.1.0 and its technical report are archived at DOI [10.5281/zenodo.21852717](https://doi.org/10.5281/zenodo.21852717). The report describes 0.1.0 and is not updated; read it with [docs/errata.md](docs/errata.md).
 
 ## Contributing
 
-Issues and PRs welcome — read [`.github/skills/decision-governor-contracts/`](.github/skills/) first: this project develops against frozen public contracts and pre-registered build cards, and proposed scope changes follow a written amendment process. The dated gate records in [`docs/`](docs/) show how that works in practice.
+Issues and pull requests are welcome. Read [`.github/skills/decision-governor-contracts/SKILL.md`](.github/skills/decision-governor-contracts/SKILL.md) first: the public contracts are frozen, and a change to one follows a written amendment process. The dated records in [`docs/`](docs/) show how that works in practice.
 
 ## License
 
-Apache-2.0 (LICENSE.md) — with an express patent grant, because a governance tool's users deserve to know exactly what they're licensed to.
+Apache-2.0, see [LICENSE.md](LICENSE.md). It includes an express patent grant.

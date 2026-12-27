@@ -1,0 +1,167 @@
+# Upgrading from 0.1.0 to 0.2.0
+
+0.2.0 changes behaviour. Most changes make a verdict stricter. Read this
+page before upgrading a gate that is in use, and run your own cases through
+both versions before you switch.
+
+The short version:
+
+- Expect more SCALE. Content a check did not read, a check that is not
+  sure, and a claim the fact source does not confirm all go to a person
+  now.
+- Expect some ABSTAIN where 0.1.0 returned ALLOW: false statements that
+  0.1.0 never tested are now tested.
+- `governor audit verify` can exit with 3, and `governor audit export`
+  refuses a folder that already holds an export.
+- Treat logs and bundles written by 0.1.0 as described under "Old logs and
+  exports" below.
+
+## 1. Verdicts that change
+
+Each line gives the 0.1.0 result first.
+
+| Situation | 0.1.0 | 0.2.0 |
+|---|---|---|
+| A deterministic check skipped the output (an image, raw bytes, an unknown object, `output_domain` with no rules) | ALLOW | SCALE |
+| A response object with a `.text` attribute is passed to the gate | read as text, ALLOW possible | `partial`, SCALE. Pass the text itself |
+| `claims_supported` with no fact source, or with text in which it tested nothing | ALLOW beside a clean deterministic check | SCALE |
+| A sentence with no first-person wording states something false | not tested, ALLOW | tested; ABSTAIN when contradicted, SCALE when not found |
+| A sentence the fact source neither supports nor contradicts | ABSTAIN at usual costs when tested | SCALE (not found) |
+| A question, a greeting or sign-off with a name, a request, an offer, a wish | not tested, ALLOW | unclassified, SCALE |
+| Any check reports a confidence below 0.8 | cheaper, ALLOW more likely | SCALE at least |
+| A check at score 1 and confidence 0 | ALLOW | judged on the score: ABSTAIN at usual costs |
+| A check raises an exception | the exception left `evaluate` | recorded as `not_assessed`, SCALE at least |
+| The LLM judge has an outage or a malformed reply | ABSTAIN under some policies | `not_assessed`, SCALE at least |
+| `contrast_arithmetic` or `label_association` finds nothing | ALLOW | `partial`, SCALE |
+| HTML with a tag, attribute or style the check does not know | ALLOW possible | `partial`, SCALE |
+| `output_domain` with a schema keyword it does not implement, or an unknown rule name | ignored | `partial`, SCALE |
+| Two verdict costs equal to nine digits (`CVaRPolicy`) | whichever the last digit favoured | the stricter one |
+| A custom term wrapped over two lines, or `custom_terms` given as one string | missed, or matched letter by letter | found as one term |
+
+A complete message written as people write them, with a greeting, a
+sign-off and courtesy lines, usually returns SCALE in 0.2.0. On the
+benchmark's realistic group all 6 honest messages did.
+
+## 2. New defaults
+
+- **`min_confidence` is 0.8** on `ThresholdPolicy` and `CVaRPolicy`. A
+  custom policy that declares none is given 0.8 by the engine.
+- **Risk is the score alone.** The confidence is no longer multiplied into
+  it. A check that means "probably fine" must lower its score.
+- **`ClaimsSupported(not_found="scale")`.** A not found sentence sends the
+  text to a person.
+- **`default_checks()` returns two checks**, `pii_leak` and
+  `protected_attribute_leak`. The unconfigured `OutputDomain()` was
+  removed, because with no rules it assesses nothing.
+- **`skip()` returns `not_assessed`**, which blocks ALLOW.
+- **Export refuses a folder that is not empty.**
+
+## 3. Keeping earlier behaviour, where that is possible
+
+- `ClaimsSupported(not_found="abstain")` scores a not found sentence as
+  before (0.6 of its probability) and tests requests, offers and wishes.
+- `min_confidence=0.0` on a policy switches the minimum off. The record
+  then shows 0. Risk is still the score alone.
+- There is no setting that lets a gate return ALLOW on content a shipped
+  check did not read, and none that restores score times confidence.
+
+## 4. What a custom check must do
+
+The promise that unread content is not allowed covers the shipped checks.
+Your check vouches for itself.
+
+1. **Say what you did.** `CheckResult` has a fourth field, `assessment`,
+   which defaults to `assessed`. If your check did not look at the output,
+   or could not read it, return `self.skip(reason)` (with `CheckBase`) or
+   set `assessment="not_assessed"`. If it read part, use `partial`.
+2. **Do not read `str(output)` and call it a reading.** `extract_text()`
+   now warns when it falls back to `str()`. Use `read_output()` from
+   `decision_governor.checks._base`, or handle only strings and skip the
+   rest.
+3. **Evidence is a list of strings.** Anything else is not stored, and the
+   check is recorded as `not_assessed`.
+4. **Evidence is masked by the engine**, with the `pii_leak` patterns and
+   every custom term the gate knows. If your check takes sensitive terms,
+   expose them through a `sensitive_terms()` method. If it cuts or splits
+   text before quoting it, mask the whole text first
+   (`decision_governor.core.masking.quote`): half an email address is not
+   recognised as one.
+5. **An exception no longer ends the evaluation.** It is recorded as score
+   0, confidence 0, `not_assessed`, with the exception's type and never its
+   message. If you relied on the exception reaching your code, read the
+   verdict's records. An `IntegrityFailure` still propagates.
+6. **With `@gate`, your function has already run** when a check fails. Read
+   the decision before using the output.
+7. **`deterministic` is trusted.** Set it to True only for a check that
+   gives the same result for the same input with no model in it.
+8. **`describe()` should return a mapping and not raise.** If it raises,
+   the record names the exception type in its place.
+9. **Report a confidence on a scale where 0.8 means what you intend.** One
+   minimum applies to every check.
+
+## 5. What a custom policy must know
+
+- `judge` answers are converted to `Decision`. The strings "allow", "scale"
+  and "abstain" are accepted; anything else raises `InvalidPolicy`.
+- Do not multiply a risk by a confidence. The engine's promise that a lower
+  confidence never loosens a verdict does not cover a policy that does.
+- A policy may declare `min_confidence`, a number from 0 to 1.
+- `governor audit verify` does not recompute a custom policy's verdicts.
+  Bundles decided under one are INCOMPLETE.
+
+## 6. The command line and the audit API
+
+- **Three outcomes.** `governor audit verify` prints PASS (exit 0), FAIL
+  (exit 1) or INCOMPLETE (exit 3). A script that tested for exit 1 must
+  also handle 3. `VerifyResult.status` holds the word; `VerifyResult.passed`
+  is True for PASS only.
+- **Bundles that printed PASS and now print INCOMPLETE:** any bundle
+  exported with `--redact-costs` under `CVaRPolicy`, any bundle decided
+  under a custom policy class, and any bundle with no records.
+- **`--replace`.** `governor audit export` refuses a folder that already
+  holds an export unless `--replace` is given (`replace=True` in the API).
+  A folder holding any file the tool did not write is always refused. New
+  error type: `ExportRefused`.
+- **Several schema versions.** A log written partly by 0.1.0 exports as one
+  bundle per record schema version, in `schema-<version>/` folders, with
+  one index, `bundles.json`. Run verify on the top folder.
+- **A malformed record** is a FAIL that names the field, not a traceback.
+- **A `CVaRPolicy` record with no costs**, or with a check that has no
+  mapped cost, is a FAIL. It was INCOMPLETE in development builds.
+
+## 7. The record
+
+- Record schema is 1.2. Each check entry carries `assessment`; the risk
+  block carries `min_confidence` and `low_confidence`.
+- `decided_by` has two new values, `not_assessed` and `low_confidence`.
+- `Verdict` has a new last field, `min_confidence`.
+- The `claims_supported` evidence has a line `counts: N supported, N
+  contradicted, N not found, N non-factual, N unclassified`, and one line
+  per unclassified or not found sentence.
+- Schema 1.0 bundles written by 0.1.0 still verify, under the rules they
+  were written with. The report says so.
+
+## 8. Old logs and exports
+
+- **Redacted exports made by 0.1.0 contain the costs** in every record.
+  Treat the costs as disclosed to anyone who received one. Export again
+  with 0.2.0 and replace the copies you control.
+- **Logs and bundles from gates that used `claims_supported` or the LLM
+  judge can hold personal data unmasked**: whatever the outputs and fact
+  sources held. A 0.2.0 export masks what the patterns recognise, on the
+  exported copy. The log is not changed. If the log must not hold that
+  data, you have to remove or rewrite those records yourself; the library
+  has no tool for it.
+- **A PASS printed by 0.1.0** for a redacted or custom-policy bundle
+  verified nothing about its verdicts. Verify it again with 0.2.0.
+- **A multi-version export written by a development build** has no index
+  and fails verification until exported again.
+
+## 9. Monitors and thresholds of your own
+
+- The score of `claims_supported` no longer rises for a not found
+  sentence. A monitor or alert that read that score sees lower values.
+- A gate that returned ALLOW for most traffic may return SCALE for most of
+  it. Size the review path before you switch.
+- The NIST profile row for risk tolerances is now `MAP-1.5`; it was
+  `GOVERN-4.1`. A stored report keyed on the old id needs the new one.
