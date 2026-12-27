@@ -233,10 +233,10 @@ def test_the_0_2_0_cells_for_the_set_a_groups_equal_the_run_on_the_release_code(
     run's per-case table."""
     from benchmarks.v1.stats import fmt_rate
 
-    final = (REPO / "benchmarks" / "v1" / "report-2026-12-26-768b484.md").read_text(
+    final = (REPO / "benchmarks" / "v1" / "report-2026-12-27-ac5a7ac.md").read_text(
         encoding="utf-8")
     assert "- library version: 0.2.0\n" in final and "- working tree: clean" in final
-    assert "report-2026-12-26-768b484.md" in _section(_readme(), "Results")
+    assert "report-2026-12-27-ac5a7ac.md" in _section(_readme(), "Results")
     cases = []
     for line in final.split("## Per-case results, Set A", 1)[1].splitlines():
         cells = [cell.strip() for cell in line.split("|")]
@@ -396,8 +396,9 @@ def test_the_readme_says_how_the_cases_were_made_and_what_changed_after_the_held
     assert ("**The held-out file** was not run until the claims check was finished. "
             "Its labels were reviewed while the fixes were being planned, "
             "so it is not a fully independent test.") in readme
-    for commit in ("928b185", "c4f4763", "0645aa4", "6d9d704", "768b484"):
+    for commit in ("928b185", "c4f4763", "0645aa4", "6d9d704", "768b484", "ac5a7ac"):
         assert f"`{commit}`" in readme, commit
+    assert "`ac5a7ac` is the last commit that changes library code" in readme
     assert "FastAPI integration" in readme and "FastAPI middleware" not in readme
     assert "run or checked by the test suite" in readme
     assert "Do not name a check `__gate__`" in readme
