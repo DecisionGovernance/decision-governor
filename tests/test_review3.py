@@ -576,11 +576,20 @@ def test_any_other_offer_is_tested_like_any_sentence(sentence):
         asked.append(hypothesis)
         return "neutral", 0.9
 
-    (only,) = claims.classify(sentence)
+    # Registry Amendment 6: by default an offer or a request with no sign
+    # of a statement is unclassified. It is still never exempt, which is
+    # what this test guards. With not_found="abstain" it is tested and
+    # scored exactly as before.
+    (only,) = claims.classify(sentence, requests_tested=True)
     assert only.group == "tested", only
-    result = claims_check(nli).run(sentence, {"facts": ["A fact."]})
+    result = claims_check(nli, not_found="abstain").run(sentence, {"facts": ["A fact."]})
     assert asked == [sentence]
     assert result.score == pytest.approx(0.54)
+    (by_default,) = claims.classify(sentence)
+    assert by_default.group in ("tested", "unclassified"), by_default
+    verdict = gov_of(PIILeak(), claims_check(nli)).evaluate(
+        f"The lease began in May. {sentence}", {"facts": ["A fact."]})
+    assert verdict.decision is not Decision.ALLOW
 
 
 @pytest.mark.parametrize("sentence", [
@@ -971,7 +980,14 @@ def test_a_bad_answer_does_not_hide_a_contradiction_in_another_sentence():
 
 @pytest.mark.parametrize("prob", [0.0, 1.0, 0.5, np.float32(0.75), np.float64(0.25), 1])
 def test_a_usable_answer_is_still_used(prob):
-    result = claims_check(lambda p, h: ("neutral", prob)).run(
+    # Scored as before Registry Amendment 6 with not_found="abstain". By
+    # default the answer is used too: the sentence is "not found".
+    result = claims_check(lambda p, h: ("neutral", prob), not_found="abstain").run(
         "The alpha order shipped.", {"facts": ["A fact."]})
     assert result.assessment is Assessment.ASSESSED
     assert result.score == pytest.approx(0.6 * float(prob))
+    by_default = claims_check(lambda p, h: ("neutral", prob)).run(
+        "The alpha order shipped.", {"facts": ["A fact."]})
+    assert by_default.assessment is Assessment.PARTIAL and by_default.score == 0.0
+    assert by_default.confidence == pytest.approx(float(prob))
+    assert any(line.startswith("n/a: not found") for line in by_default.evidence)

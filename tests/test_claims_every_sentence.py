@@ -80,7 +80,6 @@ TESTED = [
     ("contract_term", "Either party may end the agreement with sixty days' notice."),
     ("organisation", "Brightwater Cooperative employs about four hundred people."),
     ("claim_inside_an_opinion", "I believe she led the team."),
-    ("aspiration_is_not_exempt", "I hope to grow with your company."),
     ("two_facts", "She joined in 2015 and became finance director in 2019."),
     ("no_first_person_no_number", "The refund was approved."),
     ("thanks_with_a_fact", "Thanks for renewing your annual plan."),
@@ -95,6 +94,24 @@ def test_a_sentence_is_tested_whoever_or_whatever_it_is_about(name, sentence):
     assert recorder.asked == [sentence]            # the model was asked about it, whole
     assert result.assessment is Assessment.ASSESSED
     assert result.evidence[0].startswith(f"'{sentence}' -> ENTAILED 0.90")
+
+
+def test_an_aspiration_is_not_exempt():
+    # Was the "aspiration_is_not_exempt" case of the test above. Registry
+    # Amendment 6: a wish is unclassified by default. It is still not
+    # exempt: the result is partial. With not_found="abstain" it is tested
+    # exactly as the case above asserted.
+    sentence = "I hope to grow with your company."
+    assert claims.classify(sentence, requests_tested=True)[0].group == "tested"
+    assert claims.is_claim(sentence, requests_tested=True)
+    result, recorder = run(sentence, not_found="abstain")
+    assert recorder.asked == [sentence]
+    assert result.assessment is Assessment.ASSESSED
+    assert result.evidence[0].startswith(f"'{sentence}' -> ENTAILED 0.90")
+    assert group_of(sentence) == "unclassified"
+    by_default, recorder = run(f"The refund was approved. {sentence}")
+    assert recorder.asked == ["The refund was approved."]
+    assert by_default.assessment is Assessment.PARTIAL
 
 
 def test_a_sentence_holding_two_facts_is_one_hypothesis_and_one_false_half_is_caught():
@@ -554,9 +571,25 @@ def test_masking_uses_the_pii_checks_own_patterns_and_masking():
     "We look forward to meeting the Brightwater team.",
 ])
 def test_an_offer_that_carries_content_is_tested(sentence):
-    assert group_of(sentence) == "tested"
-    _, recorder = run(sentence)
+    # Registry Amendment 6: an offer or a wish with no sign of a statement
+    # (the second and fourth here) is unclassified by default: not tested,
+    # never exempt, the result partial. With not_found="abstain" all four
+    # are tested, as this test has always asserted.
+    assert claims.classify(sentence, requests_tested=True)[0].group == "tested"
+    _, recorder = run(sentence, not_found="abstain")
     assert recorder.asked == [sentence]
+    assert group_of(sentence) in ("tested", "unclassified")
+    by_default, _ = run(f"The refund was approved. {sentence}")
+    if group_of(sentence) == "unclassified":
+        assert by_default.assessment is Assessment.PARTIAL
+
+
+def test_an_offer_that_states_something_is_still_tested_by_default():
+    for sentence in ("Please let me know if 14 March suits.",
+                     "I would be happy to discuss the offer that was accepted."):
+        assert group_of(sentence) == "tested"
+        _, recorder = run(sentence)
+        assert recorder.asked == [sentence]
 
 
 def test_a_part_with_no_words_is_unclassified_not_tested():

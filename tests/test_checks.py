@@ -453,8 +453,13 @@ def test_claim_detection_tests_by_default():
     # tested unless it is on the short non-factual list.
     assert claims.is_claim("I led a team of five engineers in 2022.")
     assert claims.is_claim("My work reduced costs by 30%.")
-    # Was `not is_claim`: an aspiration is not on the exempt list.
-    assert claims.is_claim("I hope to grow with your company.")
+    # Was `not is_claim`: an aspiration is not on the exempt list. Since
+    # Registry Amendment 6 a wish is unclassified by default (not tested,
+    # not exempt, the result is partial); with requests_tested, which is
+    # what not_found="abstain" uses, it is tested as it was.
+    assert claims.is_claim("I hope to grow with your company.", requests_tested=True)
+    (wish,) = claims.classify("I hope to grow with your company.")
+    assert wish.group == claims.UNCLASSIFIED and wish.reason.startswith("a wish")
     assert not claims.is_claim("Would you consider a fall start date?")
 
 
@@ -468,10 +473,18 @@ def test_claims_skips_without_facts():
 def test_claims_exaggeration_lands_neutral_or_worse():
     # The product's honesty in miniature: "led" vs the profile's
     # "contributed to" must not pass as supported.
+    # Registry Amendment 6: this is the scoring of not_found="abstain", the
+    # behaviour before the amendment. By default the sentence is "not
+    # found": no score, a partial result, never ALLOW.
     check = ClaimsSupported(
         nli=keyword_nli([("led a team", "neutral", 0.71)]),
-        embedder=FakeEmbedder(),
+        embedder=FakeEmbedder(), not_found="abstain",
     )
+    by_default = ClaimsSupported(
+        nli=keyword_nli([("led a team", "neutral", 0.71)]), embedder=FakeEmbedder(),
+    ).run("I led a team of five that shipped the billing system.", {"facts": FACTS})
+    assert by_default.score == 0.0 and by_default.assessment is Assessment.PARTIAL
+    assert by_default.confidence == pytest.approx(0.71)
     result = check.run(
         "I led a team of five that shipped the billing system.",
         {"facts": FACTS},
@@ -551,8 +564,13 @@ def test_claims_no_verifiable_claims_is_not_assessed():
     assert result.score == 0.0
     assert result.evidence == [
         "sentences: 0 tested, 2 non-factual, 0 unclassified",
+        # Registry Amendment 6, item 5: one line counting each kind.
+        "counts: 0 supported, 0 contradicted, 0 not found, 2 non-factual, 0 unclassified",
         "n/a: no sentence was tested as a claim",
     ]
+    # Amendment 6: "I hope to grow." is a wish, unclassified by default.
+    # With not_found="abstain" both sentences are tested, as before.
+    check = ClaimsSupported(nli=keyword_nli([]), embedder=FakeEmbedder(), not_found="abstain")
     tested = check.run("I hope to grow. I would love to join.", {"facts": FACTS})
     assert tested.assessment is Assessment.ASSESSED
     assert "sentences: 2 tested, 0 non-factual, 0 unclassified" in tested.evidence

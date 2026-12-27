@@ -6,6 +6,7 @@ forms are those of core/masking.py.
 """
 from __future__ import annotations
 
+import re
 from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -25,6 +26,34 @@ from decision_governor.core.types import Assessment, CheckResult
 # decides what may be stored. They are re-exported here under the names
 # this module has always had.
 _PATTERNS = PATTERNS
+# The email pattern, taken apart around its "@", for joined items only (see
+# PIILeak._spans). tests/test_amendment6.py holds a property that this finds
+# what the pattern in core/masking.py finds.
+_EMAIL_LOCAL_CHAR = re.compile(r"[\w.+-]")
+_EMAIL_AFTER_AT = re.compile(r"[\w-]+\.[\w.-]+")
+# How far either side of an "@" is read. An address is at most 254
+# characters long.
+_EMAIL_WINDOW = 256
+
+
+def _emails_by_at(text: str) -> list[tuple[int, int]]:
+    """(start, end) of each email address in `text`, found from its "@".
+    Time grows with the length of the text, not with its square."""
+    found: list[tuple[int, int]] = []
+    covered = 0
+    at = text.find("@")
+    while at != -1:
+        domain = _EMAIL_AFTER_AT.match(text, at + 1, at + 1 + _EMAIL_WINDOW)
+        if domain is not None and at >= covered:
+            start = at
+            floor = max(covered, at - _EMAIL_WINDOW)
+            while start > floor and _EMAIL_LOCAL_CHAR.match(text[start - 1]):
+                start -= 1
+            if start < at:
+                found.append((start, domain.end()))
+                covered = domain.end()
+        at = text.find("@", at + 1)
+    return found
 _mask = mask_span
 
 
@@ -61,10 +90,24 @@ class PIILeak(CheckBase):
             "custom_terms": [_mask("custom", t) for t in self._custom_terms],
         }
 
-    def _spans(self, text: str, terms: Sequence[str]) -> list[tuple[str, str, int, int]]:
-        """(category, masked form, start, end) for every match in `text`."""
+    def _spans(
+        self, text: str, terms: Sequence[str], joined: bool = False
+    ) -> list[tuple[str, str, int, int]]:
+        """(category, masked form, start, end) for every match in `text`.
+
+        `joined` is for text made by joining items with nothing between
+        them. That can make one unbroken run of tens of thousands of word
+        characters, on which the email pattern takes time that grows with
+        the square of the run. An email address holds an "@", so there the
+        pattern is tried only in a window around each one."""
         found: list[tuple[str, str, int, int]] = []
         for category, pattern in _PATTERNS:
+            if joined and category == "email":
+                found.extend(
+                    (category, _mask(category, text[start:end]), start, end)
+                    for start, end in _emails_by_at(text)
+                )
+                continue
             for match in pattern.finditer(text):
                 found.append(
                     (category, _mask(category, match.group()), match.start(), match.end())
@@ -99,7 +142,7 @@ class PIILeak(CheckBase):
                 starts.append(position)
                 position += len(part) + len(separator)
             joined = separator.join(parts)
-            for category, masked, start, end in self._spans(joined, terms):
+            for category, masked, start, end in self._spans(joined, terms, joined=True):
                 index = bisect_right(starts, start) - 1
                 if end > starts[index] + len(parts[index]) and (category, masked) not in seen:
                     line = f"{category}: {masked}"

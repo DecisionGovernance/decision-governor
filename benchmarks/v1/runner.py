@@ -334,7 +334,10 @@ _OFFER_AS_FORMERLY_EXEMPTED = re.compile(
     r")",
     re.IGNORECASE,
 )
-COURTESY_KINDS = ("greeting", "sign-off", "question", "offer")
+COURTESY_KINDS = ("greeting", "sign-off", "question", "offer", "request", "wish")
+# Registry Amendment 6: the check itself now reports a request, an offer or
+# a wish as unclassified, with a reason that starts with one of these.
+_READER_DIRECTED_KINDS = (("an offer", "offer"), ("a request", "request"), ("a wish", "wish"))
 
 
 def courtesy_kind(part: claims_module.Sentence) -> str | None:
@@ -348,6 +351,9 @@ def courtesy_kind(part: claims_module.Sentence) -> str | None:
             return "greeting"
         if claims_module._SIGN_OFF_WITH_MORE.match(part.text):
             return "sign-off"
+        for opening, kind in _READER_DIRECTED_KINDS:
+            if part.reason.startswith(opening):
+                return kind
         return None
     if part.group == claims_module.TESTED and _OFFER_AS_FORMERLY_EXEMPTED.match(part.text):
         return "offer"

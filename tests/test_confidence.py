@@ -582,14 +582,14 @@ class Embedder:
         return {"repo": "tests/fake", "revision": "fixture", "sha256": "x", "modality": "text"}
 
 
-def claims(rules):
+def claims(rules, **kwargs):
     def nli(premise, hypothesis):
         for keyword, label, prob in rules:
             if keyword in hypothesis:
                 return label, prob
         raise AssertionError(f"no rule for {hypothesis!r}")
 
-    return ClaimsSupported(nli=nli, embedder=Embedder())
+    return ClaimsSupported(nli=nli, embedder=Embedder(), **kwargs)
 
 
 FACTS = {"facts": ["The order shipped on 12 May 2026 from the Leeds warehouse."]}
@@ -623,9 +623,17 @@ def test_every_sentence_entailed_confidence_is_the_lowest_not_the_last(probs):
 def test_confidence_is_the_lowest_tested_sentence_whatever_the_labels(
     rules, score, confidence
 ):
-    result = claims(rules).run(THREE, FACTS)
+    # The scores are those of not_found="abstain", the scoring before
+    # Registry Amendment 6 (a neutral sentence weighted 0.6). The
+    # confidence is the same under the default, where a neutral sentence
+    # adds no score.
+    result = claims(rules, not_found="abstain").run(THREE, FACTS)
     assert result.score == pytest.approx(score)
     assert result.confidence == pytest.approx(confidence)
+    by_default = claims(rules).run(THREE, FACTS)
+    assert by_default.confidence == pytest.approx(confidence)
+    contradicted = [prob for _, label, prob in rules if label == "contradicted"]
+    assert by_default.score == pytest.approx(max(contradicted, default=0.0))
 
 
 def test_a_non_entailed_sentence_at_probability_zero_reports_zero_confidence():

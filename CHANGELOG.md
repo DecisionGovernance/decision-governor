@@ -1,9 +1,10 @@
 # Changelog
 
 ## [Unreleased]
-Version is 0.2.0.dev0. Registry Amendments 3, 4 and 5 (docs/registry-amendment-3.md,
-docs/registry-amendment-4.md, docs/registry-amendment-5.md) change frozen
-contracts; read their migration notes before upgrading.
+Version is 0.2.0.dev0. Registry Amendments 3, 4, 5 and 6 (docs/registry-amendment-3.md,
+docs/registry-amendment-4.md, docs/registry-amendment-5.md, docs/registry-amendment-6.md)
+change frozen contracts or the behaviour of a built-in check; read their
+migration notes before upgrading.
 
 ### Changed (behaviour changes)
 - Unassessed is not passed. `CheckResult` gains `assessment` (assessed, partial, not_assessed, not_applicable; last and defaulted). ALLOW now needs at least one deterministic check marked assessed and no selected check marked partial or not_assessed; otherwise the least strict verdict is SCALE. `decided_by` gains `not_assessed`, recorded only when this rule turned an ALLOW into a SCALE.
@@ -37,6 +38,16 @@ A review of e66323d..592adc2 found four more inputs on which a built-in determin
 - Tests: the unreadable-input test now includes the LLM judge, and a new test fails if the HTML checks parse structured data as a page. 13 existing tests that asserted a clean contrast or label result was `assessed`, or that a gate holding those checks returned ALLOW, were changed; `docs/registry-amendment-3.md` lists each.
 - Docs: the README states the narrower promise of the contrast, label and judge checks, names the one helper that still reads `str(output)`, and no longer heads the feature list with a version the code is not at.
 - Still open, unchanged: the two `governor audit verify` cases listed above, the unassessed clause under a custom policy, and the LLM judge still formats `str(output)` into its prompt, so a very large structure given to the judge is slow.
+
+### Changed: "can't confirm" goes to a person, "contradicted" is stopped (Registry Amendment 6, step 6, 2026-12-26)
+`tests/test_amendment6.py`. No cost, threshold or model changed. `WEIGHTS` is unchanged. The closed phrase list is unchanged (143 phrases).
+- **A sentence the model answers NEUTRAL is "not found".** By default it adds no violation score, makes the result `partial` and is quoted with that reason, so the gate is SCALE at least and never ALLOW. Before, it was scored at 0.6 of its probability, which at the usual costs is ABSTAIN. A contradicted sentence is scored as before.
+- **New option `ClaimsSupported(not_found="scale" | "abstain")`.** `"scale"` is the default. `"abstain"` keeps the earlier behaviour exactly (score, confidence, assessment, which sentences are tested, every evidence line), plus the new counts line. The setting is in the check's `describe()`.
+- **Requests, offers, wishes and instructions to the reader are unclassified by default**: not tested, not exempt, the result is `partial`. A sentence that also shows a sign of a statement (a number, "which", "that", "because", a second clause) is tested as before, and so is anything the rule is not sure of. `classify()` and `is_claim()` take `requests_tested` for the earlier classification.
+- **Counts.** The evidence, and so the record, holds one line: `counts: N supported, N contradicted, N not found, N non-factual, N unclassified`. No schema field was added.
+- **The only loosening is ABSTAIN to SCALE.** A property test compares the check as it was (kept in `tests/fixtures/claims_before_amendment_6.py`) with the new one through random gates: no input newly returns ALLOW. Known cost, stated in the amendment: a false statement inside a plain request or wish is no longer tested; the text goes to a person instead of being stopped.
+- README Part 2 now returns SCALE (it returned ABSTAIN), and says so.
+- Fix to the fourth review's split-items check in `pii_leak`: joining many small items made one long run of word characters, on which the email pattern's time grows with the square of the run (about 1.1 s for 50,000 one-letter items, against a 1 s test limit). Joined items are now searched for an email address from each "@"; the same case takes about 0.04 s, and a test asserts the finder agrees with the pattern.
 
 ### Changed after a fourth review: sixteen fixes (2026-12-26)
 `tests/test_review4.py` holds a regression test for each. No cost, weight or threshold changed. One new constant, `NEAR_TIE_REL_TOL = 1e-9`, approved in Registry Amendment 5: it says when two float costs count as equal.

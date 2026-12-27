@@ -1045,7 +1045,12 @@ def test_exactly_those_phrases_were_added_and_no_others():
     "Please do not hesitate to contact me on my five years at Kestrel Bank.",
 ])
 def test_a_sentence_that_only_resembles_an_added_phrase_is_still_tested(sentence):
-    assert _groups(sentence)[0][1] == claims.TESTED
+    # Registry Amendment 6: a request, an offer or a wish is unclassified
+    # by default. What this test guards is unchanged: resembling a listed
+    # phrase exempts nothing. With requests_tested it is tested, as before.
+    assert claims.classify(sentence, requests_tested=True)[0].group == claims.TESTED
+    assert _groups(sentence)[0][1] in (claims.TESTED, claims.UNCLASSIFIED)
+    assert _groups(sentence)[0][1] != claims.NON_FACTUAL
 
 
 def test_no_phrase_on_the_list_has_a_slot_or_a_digit():
@@ -1070,3 +1075,34 @@ def test_the_g5_report_artifact_is_marked_as_not_text():
 
 def test_this_file_needs_nothing_outside_the_base_install_and_the_dev_extra():
     assert math.isfinite(1.0) and sys.version_info >= (3, 10)
+
+
+# ---- 8, follow-up (found while working on Registry Amendment 6): the join
+# made one unbroken run of word characters, and the email pattern's time
+# grows with the square of such a run. Joined items are searched for an
+# email address from each "@" instead.
+
+
+def test_the_email_finder_for_joined_items_agrees_with_the_pattern():
+    import random
+
+    from decision_governor.checks import pii
+
+    email = next(pattern for category, pattern in masking.PATTERNS if category == "email")
+    rng = random.Random(20261226)
+    for _ in range(20000):
+        text = "".join(rng.choice("ab.@-+ _1\n") for _ in range(rng.randint(0, 16)))
+        assert pii._emails_by_at(text) == [(m.start(), m.end()) for m in email.finditer(text)], text
+
+
+@pytest.mark.parametrize("output", [
+    ["a"] * 40000, ["@"] * 40000, ["a@b"] * 16000, ["a"] * 20000 + ["@", "b.co"],
+], ids=["run", "ats", "pairs", "run-then-address"])
+def test_joining_many_small_items_stays_fast(output):
+    import time
+
+    started = time.perf_counter()
+    result = PIILeak().run(output, {})
+    assert time.perf_counter() - started < 1.0
+    if output[-1] == "b.co":
+        assert result.assessment is Assessment.PARTIAL and "joined" in result.evidence[-1]

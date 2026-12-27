@@ -100,8 +100,14 @@ class _RecordedEmbedder:
         return [[1.0, 0.0, 0.0] for _ in items]
 
 
-def test_quickstart_part_two_runs_and_returns_abstain(tmp_path, monkeypatch):
+def test_quickstart_part_two_runs_and_returns_scale(tmp_path, monkeypatch):
     """Part 2 as printed, after Part 1 (it reuses DemoLLM).
+
+    Was test_quickstart_part_two_runs_and_returns_abstain until Registry
+    Amendment 6: the summary's sentence is not found in the source (the
+    model answers neutral), which now sends it to a person, SCALE, where
+    it was stopped. The end of this test asserts the earlier ABSTAIN with
+    not_found="abstain".
 
     Was test_quickstart_part_two_runs_and_returns_scale: before step 3 the
     summary held no first-person wording, nothing was tested, and the gate
@@ -122,19 +128,40 @@ def test_quickstart_part_two_runs_and_returns_abstain(tmp_path, monkeypatch):
 
     result = namespace["result"]
     assert isinstance(result, GateResult)
-    assert result.decision is Decision.ABSTAIN
+    assert result.decision is Decision.SCALE
+    assert result.verdict.decided_by == "not_assessed"
     (reason,) = result.reasons
     # The two comments printed beside the block are what the block prints.
     assert reason.startswith(
+        "claims_supported -> partial: "
+        "'The contract runs for three years and renews annually.' -> NEUTRAL 1.00 "
+    )
+    assert "counts: 0 supported, 0 contradicted, 1 not found, 0 non-factual, 0 unclassified" \
+        in reason
+    text = README.read_text(encoding="utf-8")
+    part_two_prose = text[text.index("### Part 2"):text.index("## Why this exists")]
+    assert "print(result.decision.value)   # scale" in part_two_prose
+    shown = part_two_prose.split("print(result.reasons)          # ")[1].split(" ...\n")[0]
+    assert len(shown) > 100 and reason.startswith(shown)
+    assert "returns `SCALE`" in part_two_prose
+    # The prose's third claim: not_found="abstain" gives the earlier verdict,
+    # with the reason line the README printed before the amendment.
+    assert '`ClaimsSupported(not_found="abstain")` the first summary returns `ABSTAIN`' \
+        in part_two_prose
+    from decision_governor.checks import ClaimsSupported, PIILeak
+
+    earlier = Governor(policy=namespace["gov"].policy)
+    for check in (PIILeak(), ClaimsSupported(not_found="abstain")):
+        earlier.register(check)
+    stopped = earlier.evaluate(
+        "The contract runs for three years and renews annually.",
+        {"facts": "The contract runs for three years."},
+    )
+    assert stopped.decision is Decision.ABSTAIN
+    assert stopped.reasons[0].startswith(
         "claims_supported -> abstain (score=0.597, confidence=0.996): "
         "'The contract runs for three years and renews annually.' -> NEUTRAL 1.00 "
     )
-    text = README.read_text(encoding="utf-8")
-    part_two_prose = text[text.index("### Part 2"):text.index("## Why this exists")]
-    assert "print(result.decision.value)   # abstain" in part_two_prose
-    shown = part_two_prose.split("print(result.reasons)          # ")[1].split(" ...\n")[0]
-    assert len(shown) > 100 and reason.startswith(shown)
-    assert "returns `ABSTAIN`" in part_two_prose
     # ...and the prose's second claim: the supported rewording is allowed.
     assert '"The contract lasts three years."' in part_two_prose
     gov = namespace["gov"]

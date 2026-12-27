@@ -120,3 +120,66 @@ To keep the earlier behaviour, construct the check with
 `not_found="abstain"`. Records are not rewritten, and a verdict already
 logged verifies as before: the verifier reads stored results and does not
 re-run the check.
+
+### As implemented (added after the code, same day)
+
+**The forms of item 3.** A sentence is a request or an instruction when it
+opens with "please" or "kindly" and a verb of doing (send, reply, call,
+find, confirm and the like; the list is `_REQUEST_VERBS` in
+`checks/claims.py`) or with "let me know" or "let us know". It is an offer
+when it opens with "feel free to", "do not hesitate to" or "I would be happy
+to" (also glad, delighted, pleased; "we", "I'd"). It is a wish when it opens
+with "I hope", "we hope", "hope you", "I look forward to", "I wish you",
+"wishing you" or "have a ... day" (also week, weekend, trip and the like).
+"We are pleased to..." and "I am happy to..." are not on the list: they
+often announce something, so they are tested.
+
+**The signs of a statement.** A digit; a colon, a semicolon or a dash
+between clauses; one of which, that, because, since, as, who, whose, whom,
+where, when, while, whereas, although, though, after, before, until, but;
+or "and", "so" or "or" followed by a subject (I, we, you, it, the, our and
+the like). A sentence with any of these is tested, whatever it opens with.
+
+**Evidence.** A not found sentence keeps its line (`'...' -> NEUTRAL 0.96
+(nearest facts: ...)`) and gets a second one, `n/a: not found (the fact
+source neither supports nor contradicts it; NEUTRAL 0.96): '...'`. The
+counts line reads `counts: 2 supported, 1 contradicted, 1 not found, 2
+non-factual, 2 unclassified`. The earlier line, `sentences: N tested, ...`,
+is kept.
+
+**`classify()` and `is_claim()`** take `requests_tested` (default False).
+With True they classify as before the amendment; that is what
+`not_found="abstain"` uses.
+
+**Tests.** `tests/test_amendment6.py`, 88 tests with sentences written for
+it. The check as it was is kept verbatim in
+`tests/fixtures/claims_before_amendment_6.py` and is what the two
+properties compare against. A mutation run broke the new code in ten ways
+in a temporary copy; each was caught, and the three that break the hard
+rule were also caught by the property alone.
+
+**Existing tests changed**, each because it asserted the behaviour this
+amendment replaces. In every one the earlier assertion is kept and is now
+made with `not_found="abstain"` or `requests_tested=True`, and an assertion
+for the new default is added beside it:
+- `test_checks.py`: `test_claim_detection_tests_by_default` (a wish),
+  `test_claims_exaggeration_lands_neutral_or_worse` (neutral scoring),
+  `test_claims_no_verifiable_claims_is_not_assessed` (the counts line is
+  added to an exact evidence list; a wish).
+- `test_claims_every_sentence.py`: the "aspiration_is_not_exempt" case moved
+  to its own test; `test_an_offer_that_carries_content_is_tested`.
+- `test_confidence.py`:
+  `test_confidence_is_the_lowest_tested_sentence_whatever_the_labels`
+  (neutral scores; the confidence is asserted under both settings).
+- `test_review3.py`: `test_any_other_offer_is_tested_like_any_sentence`,
+  `test_a_usable_answer_is_still_used`.
+- `test_review4.py`:
+  `test_a_sentence_that_only_resembles_an_added_phrase_is_still_tested`
+  (now asserts tested or unclassified, and never non-factual).
+- `test_readme.py`: `test_quickstart_part_two_runs_and_returns_abstain` is
+  `..._returns_scale`, with the README; the earlier ABSTAIN is asserted with
+  `not_found="abstain"`.
+
+**The benchmark runner** counts a request, an offer or a wish the check
+reports as unclassified among the courtesy sentences of an honest text at
+SCALE. No case, cost or lock entry changed.

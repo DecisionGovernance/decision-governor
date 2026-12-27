@@ -42,8 +42,20 @@ Design decisions, made deliberately:
   whole fact source are matched first and each sentence is then cut out of
   the masked form, so a term that lies across a sentence break does not
   escape. The models are given the original text.
-- Neutral is not innocent: an unsupported claim isn't a contradicted
-  one, but it is still a fabrication risk — hence weight 0.6, not 0.
+- Not found is not contradicted (Registry Amendment 6). A sentence the
+  model answers NEUTRAL is one the fact source does not confirm. By default
+  (not_found="scale") it adds no violation score, makes the result partial
+  and is quoted with that reason, so the gate sends it to a person: SCALE
+  at least, never ALLOW. A contradicted sentence is scored as it always
+  was. not_found="abstain" keeps the earlier behaviour exactly, where a
+  neutral sentence is a fabrication risk weighted 0.6.
+- A request, an offer, a wish or an instruction to the reader ("Please
+  send...", "Feel free to...", "I hope...") states nothing the fact source
+  could confirm. By default it is unclassified: not tested, not exempt,
+  and the result is partial. A sentence that also states something is
+  tested, and so is anything the rule is not sure of: see
+  _reader_directed(). With not_found="abstain" such a sentence is tested,
+  as before.
 - Worst-claim-wins (max, not mean): the same non-substitutability logic
   as the engine's composition, one level down.
 - Retrieval-before-NLI (top-k facts as premise) because NLI models
@@ -78,6 +90,8 @@ NLILimitFn = Callable[[str, str], "str | None"]
 WEIGHTS = {"contradicted": 1.0, "neutral": 0.6, "entailed": 0.0}
 
 TESTED, NON_FACTUAL, UNCLASSIFIED = "tested", "non_factual", "unclassified"
+# Registry Amendment 6: what a sentence the model answers NEUTRAL does.
+NOT_FOUND_MODES = ("scale", "abstain")
 
 
 @dataclass(frozen=True)
@@ -376,6 +390,58 @@ _GREETING_WITH_MORE = re.compile(rf"{_GREETING_WORD}\b[, ]+\S", re.IGNORECASE)
 _SIGN_OFF_WITH_MORE = re.compile(rf"{_SIGN_OFF_WORDS},\s*\S", re.IGNORECASE)
 
 
+# Registry Amendment 6, item 3. A sentence that opens with one of these
+# forms and shows no sign of a statement is addressed to the reader and
+# states nothing to test. This does NOT exempt it: it becomes unclassified,
+# which makes the result partial. The list prefers testing. A "please"
+# counts only before a verb of doing (send, reply, call), never before a
+# verb of informing ("Please note...", "Please be aware..."), and "we are
+# pleased to..." is a statement. To widen a list, add a test.
+_REQUEST_VERBS = (
+    r"(?:send|reply|respond|contact|call|email|e-mail|write|let|find|confirm|provide|"
+    r"return|complete|fill|sign|forward|review|check|visit|reach|get in touch|tell|"
+    r"share|attach|bring|wait|accept|join|come|ask|read|submit|enclose|advise|"
+    r"feel free|do not hesitate|don't hesitate)"
+)
+_READER_DIRECTED: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("a request or an instruction to the reader", re.compile(
+        rf"(?:(?:please|kindly)(?: also| kindly| just| do)? {_REQUEST_VERBS}\b"
+        r"|let (?:me|us) know\b)", re.IGNORECASE)),
+    ("an offer", re.compile(
+        r"(?:feel free to\b|(?:do not|don't) hesitate to\b"
+        r"|(?:i|we)(?: would|'d) be (?:happy|glad|delighted|pleased) to\b)", re.IGNORECASE)),
+    ("a wish", re.compile(
+        r"(?:(?:i|we) hope\b|hope (?:you|your|this|the|all)\b"
+        r"|(?:i|we) look forward to\b|(?:i|we) wish you\b|wishing you\b"
+        r"|have a (?:[a-z]+ ){0,2}(?:day|weekend|week|evening|night|trip|holiday|"
+        r"time|flight|journey|break)\b)", re.IGNORECASE)),
+)
+# Signs that a sentence states something, whatever it opens with: a number,
+# a colon, a semicolon or a dash between clauses, a clause opened by one of
+# these words, or a second clause with its own subject after and/but/so.
+_STATES_SOMETHING = re.compile(
+    r"\d|[:;\u2013\u2014]| - "
+    r"|\b(?:which|that|because|since|as|who|whose|whom|where|when|while|whereas|"
+    r"although|though|after|before|until|but)\b"
+    r"|\b(?:and|so|or),? (?:i|we|you|it|they|he|she|there|the|this|these|those|our|"
+    r"your|my|its|their|his|her)\b",
+    re.IGNORECASE,
+)
+READER_DIRECTED_SUFFIX = ", which states nothing the fact source could confirm"
+
+
+def _reader_directed(text: str) -> str | None:
+    """Which kind of sentence addressed to the reader `text` is (a request,
+    an offer, a wish), or None when it is not one or also states something.
+    When in doubt the answer is None, and the sentence is tested."""
+    if _STATES_SOMETHING.search(text):
+        return None
+    for kind, opener in _READER_DIRECTED:
+        if opener.match(text):
+            return kind
+    return None
+
+
 def normalise_phrase(text: str) -> str:
     """How a sentence is compared with the exempt list: lower case, commas
     dropped, whitespace collapsed, closing punctuation removed. Nothing
@@ -388,7 +454,7 @@ def _formula(text: str) -> str | None:
     return _PHRASES.get(normalise_phrase(text))
 
 
-def _classify(text: str, kind: str) -> tuple[str, str]:
+def _classify(text: str, kind: str, requests_tested: bool = False) -> tuple[str, str]:
     if not any(ch.isalnum() for ch in text):
         return UNCLASSIFIED, "no words"
     formula = _formula(text)
@@ -404,24 +470,33 @@ def _classify(text: str, kind: str) -> tuple[str, str]:
         # Not a statement the model can be asked about, and not harmless
         # either: a question can presume or assert anything.
         return UNCLASSIFIED, "a question, which is not tested and is not on the exempt list"
+    if not requests_tested:
+        directed = _reader_directed(text)
+        if directed is not None:
+            return UNCLASSIFIED, directed + READER_DIRECTED_SUFFIX
     return TESTED, ""
 
 
-def classify(text: str) -> list[Sentence]:
+def classify(text: str, requests_tested: bool = False) -> list[Sentence]:
     """Every non-blank part of `text`, in order, each in one of the three
     groups. Nothing is dropped: the `raw` fields together hold every
-    non-blank character of the input."""
+    non-blank character of the input.
+
+    With requests_tested=True a request, an offer or a wish is tested as a
+    claim, as it was before Registry Amendment 6 (what not_found="abstain"
+    uses). Nothing else differs between the two."""
     found = []
     for raw, cleaned, kind, start, end in _split(text):
-        group, reason = _classify(cleaned, kind)
+        group, reason = _classify(cleaned, kind, requests_tested)
         found.append(Sentence(raw, cleaned, group, reason, start, end))
     return found
 
 
-def is_claim(sentence: str) -> bool:
+def is_claim(sentence: str, requests_tested: bool = False) -> bool:
     """Would this sentence be handed to the model? True by default: see
-    the module docstring for the short list of what is not."""
-    return any(part.group == TESTED for part in classify(sentence))
+    the module docstring for the short list of what is not.
+    `requests_tested` is as for classify()."""
+    return any(part.group == TESTED for part in classify(sentence, requests_tested))
 
 
 def normalize_facts(facts: Any) -> list[str]:
@@ -474,6 +549,14 @@ class ClaimsSupported(CheckBase):
     the terms of every other registered check, so terms given to PIILeak
     need not be repeated here.
 
+    `not_found` (Registry Amendment 6) says what a sentence the model
+    answers NEUTRAL does. "scale", the default: it adds no violation score,
+    the result is partial and the sentence is quoted as not found, so the
+    gate is SCALE at least. Requests, offers and wishes are then
+    unclassified. "abstain": the behaviour before the amendment, exactly
+    (neutral weighted 0.6, requests tested). A contradicted sentence is
+    scored the same under both.
+
     An NLI answer that is not a known label with a probability in 0 to 1
     (NaN, infinity, a string, an unknown label) is not used: that sentence
     is unclassified, with the reason, and the result is partial.
@@ -493,7 +576,14 @@ class ClaimsSupported(CheckBase):
         top_k: int = TOP_K,
         mask_terms: Sequence[str] = (),
         nli_exceeds: NLILimitFn | None = None,
+        not_found: str = "scale",
     ) -> None:
+        if not isinstance(not_found, str) or not_found not in NOT_FOUND_MODES:
+            raise ValueError(
+                f"not_found must be one of {', '.join(NOT_FOUND_MODES)}; got a value "
+                f"of type {type(not_found).__name__} that is neither"
+            )
+        self.not_found = not_found
         # Non-injected backends must be usable, or fail loud NOW rather
         # than mid-evaluation (unfrozen-pin descope, G-3 record).
         if nli is None:
@@ -518,6 +608,7 @@ class ClaimsSupported(CheckBase):
         return {
             "top_k": self.top_k,
             "weights": dict(WEIGHTS),
+            "not_found": self.not_found,
             "nli_model": "injected" if self._nli else _models.describe("nli"),
             "embedder": self.embedder.describe(),
         }
@@ -602,7 +693,8 @@ class ClaimsSupported(CheckBase):
         if len(shown_facts) != len(facts):   # cannot happen; never quote unmasked if it does
             shown_facts = [masking.mask_text(fact, terms) for fact in facts]
 
-        parts = classify(text)
+        as_before = self.not_found == "abstain"
+        parts = classify(text, requests_tested=as_before)
         embedder_exceeds = getattr(self.embedder, "exceeds_limit", None)
         if callable(embedder_exceeds):
             for index, part in enumerate(parts):
@@ -616,6 +708,7 @@ class ClaimsSupported(CheckBase):
         evidence: list[str] = []
         worst_score = 0.0
         lowest_prob = 1.0
+        labels: dict[int, tuple[str, float]] = {}
         candidates = [i for i, part in enumerate(parts) if part.group == TESTED]
         if candidates:
             vectors = self._embed(facts + [parts[i].text for i in candidates])
@@ -644,7 +737,13 @@ class ClaimsSupported(CheckBase):
                     )
                     continue
                 label, prob = answer[0], float(answer[1])
-                weighted = WEIGHTS[label] * prob
+                labels[index] = (label, prob)
+                if label == "neutral" and not as_before:
+                    # Not found is not a violation (Amendment 6). It makes
+                    # the result partial further down.
+                    weighted = 0.0
+                else:
+                    weighted = WEIGHTS[label] * prob
                 shown = "; ".join(shown_facts[i] for i in nearest_at)
                 evidence.append(
                     f"'{quote(parts[index])}' -> {label.upper()} {prob:.2f} "
@@ -660,8 +759,25 @@ class ClaimsSupported(CheckBase):
             f"sentences: {tested} tested, {non_factual} non-factual, "
             f"{len(unclassified)} unclassified"
         )
+        counted = {
+            name: sum(1 for label, _ in labels.values() if label == name) for name in WEIGHTS
+        }
+        evidence.append(
+            f"counts: {counted['entailed']} supported, {counted['contradicted']} "
+            f"contradicted, {counted['neutral']} not found, {non_factual} non-factual, "
+            f"{len(unclassified)} unclassified"
+        )
         evidence.extend(
             f"n/a: unclassified ({part.reason}): '{quote(part)}'" for part in unclassified
+        )
+        not_found = [] if as_before else [
+            (parts[index], prob) for index, (label, prob) in labels.items()
+            if label == "neutral"
+        ]
+        evidence.extend(
+            "n/a: not found (the fact source neither supports nor contradicts it; "
+            f"NEUTRAL {prob:.2f}): '{quote(part)}'"
+            for part, prob in not_found
         )
         if not tested:
             # Not a clean pass: nothing in this text was put to the model.
@@ -677,7 +793,7 @@ class ClaimsSupported(CheckBase):
                 f"n/a: only the .text attribute of this {type(output).__name__} was "
                 "tested; its other fields were not read"
             )
-        complete = whole and not unclassified
+        complete = whole and not unclassified and not not_found
         return CheckResult(
             score=clamp01(worst_score),
             confidence=clamp01(lowest_prob),
