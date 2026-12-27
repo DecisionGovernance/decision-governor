@@ -1,6 +1,7 @@
 """Decision Governor: allow / scale / abstain governance for AI outputs and actions."""
 from decision_governor.core.engine import Governor, gate
 from decision_governor.core.errors import (
+    DuplicateCheck,
     GovernorError,
     InvalidPolicy,
     NoChecksRegistered,
@@ -18,6 +19,7 @@ __all__ = [
     "CheckRecord",
     "CheckResult",
     "Decision",
+    "DuplicateCheck",
     "Evidence",
     "GateResult",
     "Governor",

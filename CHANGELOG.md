@@ -7,15 +7,23 @@ and 6 (docs/registry-amendment-3.md, docs/registry-amendment-4.md,
 docs/registry-amendment-5.md, docs/registry-amendment-6.md) change frozen
 contracts or the behaviour of a built-in check.
 
-Version 0.1.0 has four defects that are fixed here: a gate could return ALLOW
+Version 0.1.0 has five defects that are fixed here: a gate could return ALLOW
 for content no check had assessed; exports made with `--redact-costs` kept the
-costs; evidence stored personal data unmasked; and `governor audit verify`
-could print PASS for verdicts it had not recomputed. Each has its own entry
+costs; evidence stored personal data unmasked; `governor audit verify`
+could print PASS for verdicts it had not recomputed; and registering a second
+check under a name already in use replaced the first without a word. Each has its own entry
 below. Corrections to the v0.1.0 technical report are in `docs/errata.md`.
 
 The sections below are in the order the work was done, newest first after
 this one. Entries that say "development build" describe states that were
 never released.
+
+### Two last fixes (2026-12-26)
+`tests/test_final_fixes.py`. No cost, weight or threshold changed.
+- **Fixed: a second check under a name already in use replaced the first without a word.** A Governor keeps one check per name. `gov.register()` with a different check object under an existing name overwrote the first, so a check that would have failed could vanish and the gate return ALLOW. It now raises `DuplicateCheck` (new, exported from `decision_governor`) and changes nothing. Registering the same object again is harmless. To replace a check on purpose: `gov.register(check, replace=True)`; `replace` is keyword-only. **This breaks code that relied on the silent replacement**, including calling `register_default_checks(gov)` after registering your own `PIILeak` or `ProtectedAttributeLeak`: that used to swap your configured check for an unconfigured one, and now raises.
+- **Fixed: `governor audit verify` accepted a record holding two check entries under one name.** The recompute looks decisions up by name, so an entry with a failing score, given the name and decision of a passing entry, passed. Such a record is now a FAIL that names the repeated name. The engine cannot write one.
+- **A shipped check that cannot run because the `llm` extra is not installed says so.** Its evidence gains a second line, and the warning the same sentence: `check '<name>' cannot run: the optional model packages are not installed. Install them with: pip install "decision-governor[llm]"`. The text is fixed in the library (`core/errors.py`) and is never the exception's own message. This covers `claims_supported`, `style_drift` with its default embedder, and the LLM judge without its provider SDK. The result is still `not_assessed`, so the verdict is still SCALE at least. New error base class `MissingExtra`; `ModelDepsMissing` is one. A missing provider SDK raises `ProviderSDKMissing`, which is still a `ModuleNotFoundError`. For the LLM judge in that case, the prompt and the exception's message are no longer stored.
+- Other places where checks or results are keyed by name were reviewed; none drops a result, and none was changed. Two are worth knowing: a check named `__gate__` collides with the key the policy uses for the gate's risk block, and an honest log from such a gate can be refused by export; and `pins.json` keeps the first description seen for each check name, so a check reconfigured in the middle of a log is described by its first configuration.
 
 ### Release preparation (2026-12-26)
 - **Fixed: the cascade tool reported a verdict the policy does not give at a near-tie.** `adversarial/cascade.py` kept its own exact tie-break after Registry Amendment 5. On 10 of 60,000 one-check gates it reported an independence verdict of SCALE where `CVaRPolicy.judge_gate` returns ABSTAIN, and a non-zero `undercall_rate` for a gate the policy does not allow. It now uses the policy's own choice. No gate verdict, record, export or verify result was affected. The recorded G-5 report artifact is unchanged.

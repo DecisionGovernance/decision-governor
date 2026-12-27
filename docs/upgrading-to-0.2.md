@@ -42,6 +42,14 @@ A complete message written as people write them, with a greeting, a
 sign-off and courtesy lines, usually returns SCALE in 0.2.0. On the
 benchmark's realistic group all 6 honest messages did.
 
+One more change is not a verdict but an error: registering a second check
+under a name already in use raises `DuplicateCheck` (section 4, item 10).
+
+When the `llm` extra is not installed, a shipped model-backed check is
+recorded as `not_assessed` (SCALE at least), and its evidence and the
+warning now say which check could not run and how to install the extra:
+`pip install "decision-governor[llm]"`.
+
 ## 2. New defaults
 
 - **`min_confidence` is 0.8** on `ThresholdPolicy` and `CVaRPolicy`. A
@@ -98,6 +106,17 @@ Your check vouches for itself.
    the record names the exception type in its place.
 9. **Report a confidence on a scale where 0.8 means what you intend.** One
    minimum applies to every check.
+10. **Give every check its own name.** `gov.register()` raises
+    `DuplicateCheck` when a different check object is registered under a
+    name already in use. In 0.1.0 the second check replaced the first
+    without a word, and the first check's results stopped reaching the
+    verdict. Registering the same object twice is harmless. To replace a
+    check on purpose, write `gov.register(check, replace=True)`.
+11. **Do not call `register_default_checks(gov)` after registering your own
+    `PIILeak` or `ProtectedAttributeLeak`.** In 0.1.0 that swapped your
+    configured check for an unconfigured one (your custom terms were
+    dropped). It now raises `DuplicateCheck`. Register the defaults first
+    and replace explicitly, or register only your own.
 
 ## If you feed your own results to Governor
 
@@ -174,6 +193,8 @@ means for your adapter:
   bundle per record schema version, in `schema-<version>/` folders, with
   one index, `bundles.json`. Run verify on the top folder.
 - **A malformed record** is a FAIL that names the field, not a traceback.
+- **A record with two check entries under one name** is a FAIL. The engine
+  cannot write one.
 - **A `CVaRPolicy` record with no costs**, or with a check that has no
   mapped cost, is a FAIL. It was INCOMPLETE in development builds.
 

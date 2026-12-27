@@ -16,11 +16,14 @@ from typing import Any, ParamSpec
 
 from decision_governor.core import masking
 from decision_governor.core.errors import (
+    DuplicateCheck,
     IntegrityFailure,
     InvalidPolicy,
+    MissingExtra,
     NoChecksRegistered,
     NoLogConfigured,
     UnknownCheck,
+    missing_extra_message,
 )
 from decision_governor.core.policy import (
     DEFAULT_MIN_CONFIDENCE,
@@ -65,7 +68,7 @@ def _min_confidence(policy: Any) -> float:
     return checked_min_confidence(declared)
 
 
-def _failed(check_name: str, what: str) -> CheckResult:
+def _failed(check_name: str, what: str, hint: str | None = None) -> CheckResult:
     """The result recorded for a check that gave no usable result.
 
     Score 0: a failure is not evidence of a violation. Confidence 0 and
@@ -73,12 +76,16 @@ def _failed(check_name: str, what: str) -> CheckResult:
     keeps the gate from ALLOW under any policy. `what` names a type and
     nothing else. An exception message, or a value a check returned, can
     hold private data, and evidence is stored in the log.
+
+    `hint` is a fixed sentence written in this library (what to install
+    when an optional extra is missing), never text from the exception. It
+    is added to the warning and stored as a second evidence line.
     """
     try:
         # For the developer: the traceback is gone, so say that it happened.
         warnings.warn(
             f"check {check_name!r} {what}; it is recorded as not_assessed and "
-            "the gate cannot return ALLOW",
+            "the gate cannot return ALLOW" + (f". {hint}" if hint else ""),
             RuntimeWarning,
             stacklevel=4,
         )
@@ -89,7 +96,10 @@ def _failed(check_name: str, what: str) -> CheckResult:
     return CheckResult(
         score=0.0,
         confidence=0.0,
-        evidence=[f"n/a: check {what}; the output was not assessed"],
+        evidence=[
+            f"n/a: check {what}; the output was not assessed",
+            *([f"n/a: {hint}"] if hint else []),
+        ],
         assessment=Assessment.NOT_ASSESSED,
     )
 
@@ -110,6 +120,14 @@ def _run_check(check: Check, output: Any, context: Mapping[str, Any]) -> CheckRe
         result = check.run(output, context)
     except IntegrityFailure:
         raise
+    except MissingExtra as exc:
+        # An optional extra is not installed. Still not_assessed, so the
+        # gate is SCALE at least; the user is also told what to install,
+        # in the library's own words and not the exception's.
+        return _failed(
+            check.name, f"raised {type(exc).__name__}",
+            hint=missing_extra_message(check.name, getattr(exc, "extra", None)),
+        )
     except Exception as exc:  # noqa: BLE001 - any failure of a check is not_assessed
         return _failed(check.name, f"raised {type(exc).__name__}")
     if not isinstance(result, CheckResult):
@@ -287,7 +305,19 @@ class Governor:
         self.deployment = deployment
         self._registry: dict[str, Check] = {}
 
-    def register(self, check: Check) -> None:
+    def register(self, check: Check, *, replace: bool = False) -> None:
+        """Add `check` to this Governor under its name.
+
+        One name holds one check. Registering a different check under a
+        name already in use raises DuplicateCheck and changes nothing:
+        until 0.2.0 it replaced the first check without a word, and a check
+        that would have failed could vanish from a gate. Registering the
+        same object again is harmless. To replace a check on purpose, pass
+        replace=True (keyword only).
+        """
+        existing = self._registry.get(check.name)
+        if existing is not None and existing is not check and not replace:
+            raise DuplicateCheck(check.name, type(existing).__name__, type(check).__name__)
         self._registry[check.name] = check
 
     def evaluate(

@@ -155,9 +155,17 @@ def test_a_stricter_result_from_another_check_still_wins(policy_name, make_polic
 def test_every_ordinary_exception_is_recorded_by_type_and_never_allows(error):
     verdict = evaluate(Fixed("clean", True), Raises(error))
     assert verdict.decision is Decision.SCALE
-    assert broken_record(verdict).result.evidence == [
-        f"n/a: check raised {type(error).__name__}; the output was not assessed"
-    ]
+    expected = [f"n/a: check raised {type(error).__name__}; the output was not assessed"]
+    if isinstance(error, _models.ModelDepsMissing):
+        # Since 0.2.0 a missing optional extra adds one fixed line saying
+        # what to install. It is the library's own sentence: nothing of the
+        # exception's message ("nli", "torch") is in it.
+        expected.append(
+            "n/a: check 'broken' cannot run: the optional model packages are not "
+            'installed. Install them with: pip install "decision-governor[llm]"'
+        )
+        assert "torch" not in " ".join(broken_record(verdict).result.evidence)
+    assert broken_record(verdict).result.evidence == expected
 
 
 def test_the_message_reaches_neither_the_verdict_the_log_nor_a_bundle(tmp_path):

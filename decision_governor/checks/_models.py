@@ -27,7 +27,7 @@ from typing import Any, Protocol
 import numpy as np
 from numpy.typing import NDArray
 
-from decision_governor.core.errors import GovernorError, IntegrityFailure
+from decision_governor.core.errors import GovernorError, IntegrityFailure, MissingExtra
 
 PINS: dict[str, dict[str, str | None]] = {
     "nli": {
@@ -100,12 +100,13 @@ def require_default_backend(name: str) -> None:
         raise PinNotFrozen(name)
 
 
-class ModelDepsMissing(GovernorError):
+class ModelDepsMissing(MissingExtra):
     def __init__(self, name: str, missing: str) -> None:
         super().__init__(
+            "llm",
             f"loading the {name!r} model requires {missing!r}, which is not "
             "installed. Install the model extras with: "
-            'pip install "decision-governor[llm]"'
+            'pip install "decision-governor[llm]"',
         )
 
 

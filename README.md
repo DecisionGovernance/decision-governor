@@ -18,7 +18,7 @@ ABSTAIN  decline, with reasons
 
 **The rule everything else serves:** only deterministic evidence can support `ALLOW`. The shipped model-backed checks (NLI, embeddings, an optional LLM judge) can make a verdict stricter and cannot make it less strict. Content a shipped check did not read is not allowed through, and a check that is not sure of its result cannot sit beside an `ALLOW`.
 
-> **Version 0.2.0.** This release changes behaviour: read [Upgrading from 0.1.0](docs/upgrading-to-0.2.md) first. Version 0.1.0 has four known defects, listed under [Security](#security); do not use it. Statements in the v0.1.0 technical report that turned out to be wrong are corrected in [docs/errata.md](docs/errata.md).
+> **Version 0.2.0.** This release changes behaviour: read [Upgrading from 0.1.0](docs/upgrading-to-0.2.md) first. Version 0.1.0 has five known defects, listed under [Security](#security); do not use it. Statements in the v0.1.0 technical report that turned out to be wrong are corrected in [docs/errata.md](docs/errata.md).
 
 ---
 
@@ -324,6 +324,8 @@ Three shipped checks are narrower than that, and say so in their results:
 Not masked, because they are identifiers that must stay exact: check names, the gate name, the deployment name, the policy's class name and cost names. Do not build any of them from caller or output text. Also not covered: personal data that no pattern and no term matches; text a custom check cut before returning it (half an address is not recognised as an address); the `custom_terms` of an evaluation's context when its outcome is reported later; and custom terms in records written before this rule. An export masks every record again with the patterns, on the exported copy only, so recognised personal data in an older record is not exported; the log itself still holds it, because export never changes the log.
 - One helper does not follow the rule: the keyword guard inside the adversarial example gate (`decision_governor/adversarial/example.py`) reads `str(output)` and reports `assessed`. It is only ever given strings from the bundled corpus.
 
+One name holds one check: registering a different check under a name already in use raises `DuplicateCheck`, and replacing one is explicit, `gov.register(check, replace=True)`. A shipped check that cannot run because the `llm` extra is not installed is recorded as `not_assessed`, and its evidence and warning say which check and how to install the extra.
+
 This promise covers the shipped checks. A custom check vouches for itself: `assessment` defaults to `assessed`, so a check you write that returns a clean result without inspecting its input still supports `ALLOW`. Return `self.skip(reason)`, or set `assessment="not_assessed"`, whenever your check did not look. A check that raises, or that returns something other than a `CheckResult`, does not end the evaluation and does not pass: it is recorded as score 0, confidence 0, `not_assessed`, with the exception type (or the returned type) and never the message, so the gate returns `SCALE` at least and a stricter result from another check still wins. A `RuntimeWarning` names the check and the type. Three things still propagate: `KeyboardInterrupt` and `SystemExit`; a pinned model file that does not match its hash (`PinVerificationError`), which is an integrity failure and not an outage; and errors that do not come from a check, such as a policy with no cost for a check or a failed log write. With `@gate`, the wrapped function has already run by the time a check fails, so read the decision before using the output. One gap is open: a check that hangs is not covered, because the library has no timeout.
 
 **What a check's confidence does.** Risk is the score alone. The confidence is never multiplied into it, so a less certain result is never judged safer. The policy declares a minimum confidence (`min_confidence`, 0.8 by default, set on `ThresholdPolicy` or `CVaRPolicy`); when any check in the gate, deterministic or learned, reports less, `ALLOW` becomes `SCALE`, and the record names the check, its confidence and the minimum. The probabilities the checks report are not calibrated: 0.8 is a policy choice, not a measured optimum, and `docs/registry-amendment-4.md` says how it was chosen. For `style_drift`, whose confidence is the number of writing samples divided by the five it asks for, this means at least four samples before a gate holding it can return `ALLOW`. `claims_supported` reports the lowest probability the NLI model gave across the sentences it tested. An LLM judge that gave no usable answer reports score 0 and `not_assessed`, so its gate returns `SCALE` at least; in 0.1.0 some policies returned `ABSTAIN` there. The judge's stored prompt and reply are masked like other evidence.
@@ -358,12 +360,13 @@ v0.3: separate facts in one sentence, facts inside questions, a policy checker, 
 
 ## Security
 
-Version 0.1.0 has four known defects, all fixed in 0.2.0:
+Version 0.1.0 has five known defects, all fixed in 0.2.0:
 
 1. A gate could return `ALLOW` for content no check had assessed.
 2. Exports made with `--redact-costs` still held the costs in every record.
 3. Evidence stored personal data unmasked in the log and in exported bundles.
 4. `governor audit verify` could print `PASS` for verdicts it had not recomputed.
+5. Registering a second check under a name already in use replaced the first without a word, so a check that would have failed could vanish from a gate.
 
 Upgrade, and see [Old logs and exports](docs/upgrading-to-0.2.md#8-old-logs-and-exports) for what to do with bundles and logs written by 0.1.0. To report a vulnerability, open a private report at <https://github.com/DecisionGovernance/decision-governor/security/advisories/new>.
 

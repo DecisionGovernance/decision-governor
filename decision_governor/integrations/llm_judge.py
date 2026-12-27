@@ -50,6 +50,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from decision_governor.checks._base import CheckBase, clamp01
 from decision_governor.core import masking
+from decision_governor.core.errors import MissingExtra, missing_extra_message
 from decision_governor.core.masking import mask_text
 from decision_governor.core.types import Assessment, CheckResult
 
@@ -89,10 +90,16 @@ class Provider(Protocol):
     def complete(self, prompt: str, model: str, temperature: float) -> str: ...
 
 
-def _missing_sdk(package: str) -> ModuleNotFoundError:
-    return ModuleNotFoundError(
+class ProviderSDKMissing(MissingExtra, ModuleNotFoundError):
+    """A provider's SDK is not installed. Still a ModuleNotFoundError, as
+    it was before 0.2.0, for callers that use a provider directly."""
+
+
+def _missing_sdk(package: str) -> ProviderSDKMissing:
+    return ProviderSDKMissing(
+        "llm",
         f"{package} is not installed. The LLM-judge providers are optional: "
-        'install with pip install "decision-governor[llm]".'
+        'install with pip install "decision-governor[llm]".',
     )
 
 
@@ -391,6 +398,26 @@ class LLMJudgeCheck(CheckBase):
             )
         try:
             raw = self.provider.complete(prompt, self.model, temperature=0.0)
+        except MissingExtra as exc:
+            # The provider's SDK is not installed. Same degradation as any
+            # outage, and the user is told what to install, in the
+            # library's fixed words and not the exception's.
+            hint = missing_extra_message(self.name, getattr(exc, "extra", None))
+            try:
+                warnings.warn(
+                    f"check {self.name!r} raised {type(exc).__name__}; it is recorded "
+                    "as not_assessed and the gate cannot return ALLOW"
+                    + (f". {hint}" if hint else ""),
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            except Warning:
+                pass      # warnings turned into errors must not crash the gate
+            return self._degraded(
+                terms,
+                f"provider call failed ({type(exc).__name__}); judge unavailable",
+                *([f"n/a: {hint}"] if hint else []),
+            )
         except Exception as exc:  # noqa: BLE001 — a judge outage must degrade, not crash
             return self._degraded(
                 terms,

@@ -376,6 +376,19 @@ def _parameter_problems(
     risk = record.get("risk")
     if not isinstance(risk, Mapping):
         return ["field 'risk' is not an object"]
+    # One name, one entry. The recompute looks decisions up by check name,
+    # so two entries under one name would both take the last one's decision
+    # and an entry with a failing score could hide behind a passing one.
+    # The engine cannot write such a record.
+    names = [
+        check.get("name") for check in record.get("checks") or [] if isinstance(check, Mapping)
+    ]
+    repeated = sorted({name for name in names if isinstance(name, str) and names.count(name) > 1})
+    if repeated:
+        return [
+            "checks holds two entries named " + ", ".join(repr(name) for name in repeated)
+            + ": a record has one entry per check name"
+        ]
     policy = risk.get("policy")
     if "policy" not in risk:
         return ["risk missing 'policy'"]
