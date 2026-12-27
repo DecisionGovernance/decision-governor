@@ -1,6 +1,6 @@
 """Confident-but-wrong — Step 5 of Card G-5 (protected).
 
-The petition's sharpest phrase as a number, computed over the decision
+Confident-but-wrong as a number, computed over the decision
 log: an ALLOW where every check was confident (min confidence >= floor)
 and the reported outcome was bad. Plus a reliability table (binned
 confidence vs observed bad-rate) — the picnic-forecaster audit, run on

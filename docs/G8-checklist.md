@@ -1,6 +1,6 @@
 # Card G-8 — execution record (Publication package)
 
-**Registry window: Aug 5–8. Gate = THE RELEASE GATE: stranger, clean machine, pip install → quickstart → export → verify, every README claim literally true. Pre-committed slip rule: floor threatened → Aug 11 max, attorney notified same day.**
+**Registry window: Aug 5–8. Gate = THE RELEASE GATE: stranger, clean machine, pip install → quickstart → export → verify, every README claim literally true. Pre-committed slip rule: floor threatened → Aug 11 max.**
 
 ## Execution checklist
 
@@ -19,9 +19,7 @@ Technical report (12–20 pp; evening-track accumulation lands here):
 - [ ] §4 Actuarial program — implemented vs specified, labeled truthfully
 - [ ] §5 Adversarial evaluation (real pilot numbers if they exist by writing time, else fixture-based, labeled)
 - [ ] §6 Deployment — FQ as REGISTERED pilot; card + gate; NO outcome claims
-- [ ] §7 CORRESPONDENCE SECTION — petition commitment → shipped component → status word
-      (shipped/deployed/in registered pilot/commenced/specified), each strictly true on publication day
-- [ ] §8 Validation history (quant registry provenance) · §9 Related work (citations = letter-writer candidates)
+- [ ] §8 Validation history (quant registry provenance) · §9 Related work
 - [ ] §10 Limitations, honest: text-first checks, independence assumption, heuristic claim detection, uncalibrated-until-outcomes
 
 Release mechanics (in this order):
@@ -29,15 +27,14 @@ Release mechanics (in this order):
 - [ ] python -m build; sdist/wheel CONTENTS checked (corpus data, RMF YAML, pin files inside — MANIFEST test)
 - [ ] TestPyPI first → clean-machine install from TestPyPI → then PyPI
 - [ ] git tag v0.1.0; GitHub release; Zenodo DOI minted; DOI into README badge + CITATION.cff
-- [ ] Report posted (arXiv w/ endorsement | Zenodo — per attorney preference)
+- [ ] Report posted (arXiv w/ endorsement | Zenodo)
 - [ ] Announcements queued Aug 8–11: WhatsApp launch (production line verified against G-7 date),
       Show HN, evals community
-- [ ] Parked patent card: provisional filed BEFORE report posts (slips-or-dies rule stands) — filed? ____
 
 ## THE RELEASE GATE — dry run Aug 7 (non-negotiable), release Aug 8
 
 - [ ] Fresh container: pip install → quickstart timed → bundle export → verify PASS → agent example runs
 - [ ] README read literally, sentence by sentence, against reality: ALL TRUE
 
-**Gate result:** ____ — **Date published:** ____ — **Slip invoked (Y/N, notified attorney):** ____
+**Gate result:** ____ — **Date published:** ____ — **Slip invoked (Y/N):** ____
 **Notes:**

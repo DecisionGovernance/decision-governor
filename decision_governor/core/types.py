@@ -16,7 +16,7 @@ from typing import Any, Protocol, runtime_checkable
 
 
 class Decision(str, Enum):
-    """The verdict vocabulary of the filed petition, verbatim."""
+    """The verdict vocabulary: three values in strict severity order."""
 
     ALLOW = "allow"      # execute as proposed
     SCALE = "scale"      # execute in constrained form (per-gate scale_path)

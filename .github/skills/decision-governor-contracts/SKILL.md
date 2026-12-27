@@ -46,7 +46,7 @@ entry and a reason; observable default changes ride a minor version.
 ### Decision (Layer 1)
 
 ALLOW ("allow") < SCALE ("scale") < ABSTAIN ("abstain"), strict severity
-order. This vocabulary is in a federal filing. It does not change. Ever.
+order. This vocabulary is frozen. It does not change. Ever.
 
 ### Check protocol + CheckResult (Layer 1)
 

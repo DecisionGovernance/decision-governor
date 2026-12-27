@@ -4,7 +4,7 @@ import pytest
 from decision_governor import Check, CheckResult, Decision
 
 
-def test_decision_values_match_petition_vocabulary():
+def test_decision_values_match_the_frozen_vocabulary():
     assert Decision.ALLOW.value == "allow"
     assert Decision.SCALE.value == "scale"
     assert Decision.ABSTAIN.value == "abstain"
