@@ -154,7 +154,10 @@ def test_every_term_known_to_the_gate_masks_every_check(where):
 def test_a_term_of_one_or_two_characters_is_never_shown():
     assert mask_text("the code is QZ today", ["QZ"]) == "the code is *** today"
     assert mask_text("grade X", ["X"]) == "grade ***"
-    assert mask_text("grade XYZ", ["XYZ"]) == "grade ***YZ"
+    # Fourth review, fix 12: a custom term of up to four characters is
+    # masked completely. This line asserted "grade ***YZ" until then.
+    assert mask_text("grade XYZ", ["XYZ"]) == "grade ***"
+    assert mask_text("grade VWXYZ", ["VWXYZ"]) == "grade ***YZ"
     # The configuration that goes into the log and pins.json too.
     config = PIILeak(custom_terms=["QZ", "X"]).describe()["config"]
     assert config["custom_terms"] == ["***", "***"]
@@ -544,7 +547,11 @@ FORMERLY_EXEMPT_OFFERS = [
     "We look forward to hearing how the lawsuit ended.",
     "Please contact us about your overdue balance.",
     "Don't hesitate to use the lifetime guarantee.",
-    "Please let me know if you have any questions.",
+    # "Please let me know if you have any questions." stood here until the
+    # fourth review, when the maintainer put that exact phrase on the closed
+    # list (fix 16). tests/test_review4.py asserts it is non-factual and
+    # that a sentence which only resembles it is still tested.
+    "Please let me know if you have any other questions.",
     "I would be happy to provide references on request.",
     "Feel free to get in touch.",
 ]

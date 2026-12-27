@@ -1,9 +1,9 @@
 # Changelog
 
 ## [Unreleased]
-Version is 0.2.0.dev0. Registry Amendments 3 and 4 (docs/registry-amendment-3.md,
-docs/registry-amendment-4.md) change frozen contracts; read their migration
-notes before upgrading.
+Version is 0.2.0.dev0. Registry Amendments 3, 4 and 5 (docs/registry-amendment-3.md,
+docs/registry-amendment-4.md, docs/registry-amendment-5.md) change frozen
+contracts; read their migration notes before upgrading.
 
 ### Changed (behaviour changes)
 - Unassessed is not passed. `CheckResult` gains `assessment` (assessed, partial, not_assessed, not_applicable; last and defaulted). ALLOW now needs at least one deterministic check marked assessed and no selected check marked partial or not_assessed; otherwise the least strict verdict is SCALE. `decided_by` gains `not_assessed`, recorded only when this rule turned an ALLOW into a SCALE.
@@ -37,6 +37,26 @@ A review of e66323d..592adc2 found four more inputs on which a built-in determin
 - Tests: the unreadable-input test now includes the LLM judge, and a new test fails if the HTML checks parse structured data as a page. 13 existing tests that asserted a clean contrast or label result was `assessed`, or that a gate holding those checks returned ALLOW, were changed; `docs/registry-amendment-3.md` lists each.
 - Docs: the README states the narrower promise of the contrast, label and judge checks, names the one helper that still reads `str(output)`, and no longer heads the feature list with a version the code is not at.
 - Still open, unchanged: the two `governor audit verify` cases listed above, the unassessed clause under a custom policy, and the LLM judge still formats `str(output)` into its prompt, so a very large structure given to the judge is slow.
+
+### Changed after a fourth review: sixteen fixes (2026-12-26)
+`tests/test_review4.py` holds a regression test for each. No cost, weight or threshold changed. One new constant, `NEAR_TIE_REL_TOL = 1e-9`, approved in Registry Amendment 5: it says when two float costs count as equal.
+- **A near-tie goes to the stricter verdict (Registry Amendment 5).** `CVaRPolicy` treats two verdict costs within 1e-9 of each other, relatively, as a tie. The engine and the verifier priced a one-check gate in a different order, differed in the last digit, and export refused an honest log (error cost 1000, abstention 30, score 0.0025). That gate now returns ABSTAIN, where it returned SCALE, and verifies. On a grid of 60,000 one-check gates 10 disagreed before and 0 do now. Schema 1.2 records must hold the stricter verdict. Schema 1.0 and 1.1 records at a near-tie may hold either tied verdict, and verify prints a note. `_recompute.py` has its own copy of the rule.
+- **A read-only context with a history provider exports and verifies.** The engine works on a copy of a context that is not a mutable mapping (`MappingProxyType`), so the policy's risk block, with the history factor, reaches the record. The caller's mapping is not touched.
+- **Verify returns FAIL, not a traceback, for a record with a missing or malformed field.** Policy parameters the schema does not list (`alpha`, `scale_at`, `abstain_at`, `scale_mitigation`, `scale_friction`, `ceiling_fraction`, `costs`, `cost_map`, `default_cost`, a check's `adjustment_factor`) are checked before the recompute, and the problem names the field. Changed outcome: a `CVaRPolicy` record with no `costs`, with a null cost in a bundle not marked as redacted, or with a check that no cost is mapped to, was INCOMPLETE and is now FAIL. The engine cannot write such a record.
+- **`output_domain`: an unknown rule name gives `partial` and is named.** A misspelt key in `context["domain_rules"]` was ignored. With no known rule configured the result is `not_assessed`. `true`, `false`, NaN and the infinities are not of type `number` or `integer`.
+- **`protected_attribute_leak` matches across line wraps and repeated spaces**, for the built-in screens and for `extra_terms`.
+- **`PIILeak` reads custom terms as masking does.** `context["custom_terms"]` given as one string is one term (it was read letter by letter), and so is a string given to the constructor. A term is found across a line wrap or a run of spaces.
+- **A custom term of up to 4 characters is masked completely.** It showed its last two characters when it had three or four. Longer terms and the patterns are masked as before.
+- **A check whose `describe()` raises no longer loses the verdict or the log record.** The stored description names the exception type and nothing else. A `describe()` that returns something other than a mapping is named by type. An `IntegrityFailure` still propagates.
+- **Structured data: text split across neighbouring items is not assessed as clean.** When a `pii_leak` pattern or custom term matches only once neighbouring items are joined (with nothing or one space between them), the result is `partial` and says what matched, masked. It is not counted as a finding and the score does not change. A mapping's values are separated by its keys in the reading and are not joined with each other.
+- **`claims_supported`: a list item whose dash could be a minus sign is unclassified.** "- 5 degrees" was tested as "5 degrees". The first sentence of such an item is quoted with its dash and not put to the model.
+- **Redaction matches a decimal comma**: `6543,5`, `6.543,5` and `6 543,5` print 6543.5. `6,543` is read both as 6543 and as 6.543.
+- **Export masks recognised personal data in older records.** Every exported record is a copy masked again with the patterns. A record already masked is exported unchanged. The log itself still holds what an older record held, and a custom term in an older record is not masked, because the terms of the gate that wrote it are not known at export.
+- **The adversarial tools convert a target's decision before comparing it.** `injection.run` and `shift.run` crashed on a target that answers with the string `"allow"`. A string naming a decision is read as that decision; anything else is refused, naming its type.
+- **Fourteen complete phrases named by the maintainer are on the closed non-factual list** of `claims_supported`; twelve were new, two were already there. No pattern was added. The list has 143 phrases. Two existing test assertions changed for these fixes, both stated in the tests: `mask_text("grade XYZ", ["XYZ"])` is now `"grade ***"`, and "Please let me know if you have any questions." is no longer in the list of offers that must be tested.
+- `docs/g5-report-artifact.jsonl` is marked `-text` in `.gitattributes`.
+- Benchmark 1.6.0 adds a realistic group of 12 complete messages, recorded before these fixes in `benchmarks/v1/addendum-2026-12-26-realistic.md`.
+- Not done, stated as gaps: a mapping's values split across keys; personal data split across items that no join of neighbours reassembles; a near-tie whose distance is within a float's last digit of the tolerance; custom terms in records written before the third review; a check that hangs.
 
 ### Changed after a third review: seven findings fixed by cause (2026-12-26)
 A review found seven ways to store unmasked text, to exempt a sentence that asserts something, or to reach a more permissive result than the rules allow. Each fix makes a result stricter or stores less, with one exception named under the NLI item below. No cost, weight or policy threshold changed. No frozen contract changed: `core/types.py`, the composition clauses, the record schema (1.2) and the positional API are as they were. New limits and their values are stated where they appear.

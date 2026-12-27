@@ -33,6 +33,16 @@ UNASSESSED = ("partial", "not_assessed")
 PRODUCT_RULE_VERSIONS = ("1.0", "1.1")
 
 
+# Registry Amendment 5, reimplemented here from the amendment's text (not
+# imported): two verdict costs within this relative distance are a tie, and
+# a tie goes to the stricter verdict. Records of the current schema must
+# hold that verdict. Records of the versions below were written by engines
+# that compared the costs exactly, so at a near-tie an honest one may hold
+# either tied verdict: both are accepted for them, and the report says so.
+NEAR_TIE_REL_TOL = 1e-9
+EITHER_TIED_VERDICT_VERSIONS = ("1.0", "1.1")
+
+
 def has_assessment_data(record: Mapping[str, Any]) -> bool:
     """Schema 1.0 records carry no assessment field and are recomputed
     under the 1.0 rules. They are never read as assessed: the clause is
@@ -163,8 +173,19 @@ def aggregate_tail(
     return discrete_cvar(dist, alpha), True
 
 
+def tied_at_minimum(candidates: Mapping[str, float]) -> list[str]:
+    """Every verdict whose cost is within NEAR_TIE_REL_TOL of the cheapest,
+    least strict first. One entry when nothing is close."""
+    least = min(candidates.values())
+    tied = [
+        name for name, cost in candidates.items()
+        if cost - least <= NEAR_TIE_REL_TOL * max(abs(cost), abs(least))
+    ]
+    return sorted(tied, key=lambda name: SEVERITY[name])
+
+
 def _argmin_safer(candidates: Mapping[str, float]) -> str:
-    return min(candidates.items(), key=lambda kv: (kv[1], -SEVERITY[kv[0]]))[0]
+    return tied_at_minimum(candidates)[-1]
 
 
 def judge_threshold(p: float, scale_at: float, abstain_at: float) -> str:
@@ -186,8 +207,9 @@ def cost_for(check_name: str, config: Mapping[str, Any]) -> float | None:
 
 def judge_cvar(
     p: float, c_err: float, config: Mapping[str, Any]
-) -> tuple[str, bool]:
-    """(decision, allow_barred_by_ceiling) for one check."""
+) -> tuple[str, bool, list[str]]:
+    """(decision, allow_barred_by_ceiling, tied) for one check. `tied` is
+    every verdict within the near-tie tolerance of the cheapest."""
     alpha = float(config["alpha"])
     cvar_allow = bernoulli_cvar(p, c_err, alpha)
     abstention = float(config["costs"]["abstention"])
@@ -199,13 +221,14 @@ def judge_cvar(
     candidates = {"scale": cost_scale, "abstain": abstention}
     if not barred:
         candidates["allow"] = cvar_allow
-    return _argmin_safer(candidates), barred
+    tied = tied_at_minimum(candidates)
+    return tied[-1], barred, tied
 
 
 def judge_gate_cvar(
     items: Sequence[tuple[float, float]], config: Mapping[str, Any]
-) -> tuple[str, float, bool]:
-    """(decision, cvar_gate, exact) over the gate's combined exposure."""
+) -> tuple[str, float, bool, list[str]]:
+    """(decision, cvar_gate, exact, tied) over the gate's combined exposure."""
     alpha = float(config["alpha"])
     cvar_gate, exact = aggregate_tail(items, alpha)
     abstention = float(config["costs"]["abstention"])
@@ -213,10 +236,10 @@ def judge_gate_cvar(
         float(config["scale_mitigation"]) * cvar_gate
         + abstention * float(config["scale_friction"])
     )
-    decision = _argmin_safer(
+    tied = tied_at_minimum(
         {"allow": cvar_gate, "scale": cost_scale, "abstain": abstention}
     )
-    return decision, cvar_gate, exact
+    return tied[-1], cvar_gate, exact, tied
 
 
 def compose(checks: Sequence[Mapping[str, Any]], with_assessment: bool = False) -> str:
@@ -258,6 +281,7 @@ def recompute_record(
     low = low_confidence(record)
 
     per_check: dict[str, str] = {}
+    per_check_tied: dict[str, list[str]] = {}
     barred: list[str] = []
     items_all: list[tuple[float, float]] = []
     items_det: list[tuple[float, float]] = []
@@ -275,8 +299,9 @@ def recompute_record(
                 judgeable = False
                 reason = "no cost is mapped for one of the checks"
                 continue
-            decision, is_barred = judge_cvar(p, c_err, config)
+            decision, is_barred, tied = judge_cvar(p, c_err, config)
             per_check[check["name"]] = decision
+            per_check_tied[check["name"]] = tied
             if is_barred:
                 barred.append(check["name"])
             items_all.append((p, c_err))
@@ -292,56 +317,92 @@ def recompute_record(
                 reason = "the record holds no cost values"
 
     with_assessment = has_assessment_data(record)
-    composed_view = [
-        {
-            "decision": per_check.get(c["name"], c["decision"]),
-            "deterministic": c["deterministic"],
-            "assessment": c.get("assessment"),
-        }
-        for c in checks
-    ]
-    composed = compose(composed_view, with_assessment)
-
-    final = composed
-    aggregate_binds = False
-    gate_cvar: float | None = None
-    exact: bool | None = None
-    if policy == "CVaRPolicy" and have_costs and judgeable:
-        if items_det:
-            det_gate, _, _ = judge_gate_cvar(items_det, config)
-        else:
-            det_gate = "scale"  # no deterministic evidence can support ALLOW
-        all_gate, gate_cvar, exact = judge_gate_cvar(items_all, config)
-        final = worst([composed, det_gate, all_gate], default=composed)
-        aggregate_binds = (
-            max(SEVERITY[det_gate], SEVERITY[all_gate]) == SEVERITY[final]
-        )
-
     if with_assessment:
         has_det = has_assessed_deterministic(checks)
     else:
         has_det = any(c["deterministic"] for c in checks)
-    if SEVERITY[final] == 0:
-        decided_by = "per_check"
-    elif not has_det and final == "scale":
-        decided_by = "ceiling"
-    elif aggregate_binds:
-        decided_by = "aggregate"
-    else:
-        decided_by = "per_check"
 
-    # The fourth clause: an unassessed result turns ALLOW into SCALE, and
-    # is named as decisive only when it is what changed the verdict.
-    if with_assessment and final == "allow" and has_unassessed(checks):
-        final = "scale"
-        decided_by = "not_assessed"
+    def settle(
+        decisions: Mapping[str, str], gates: tuple[str, str] | None
+    ) -> tuple[str, str]:
+        """(verdict, decided_by) from per-check decisions and, for a policy
+        that prices the gate, its (deterministic, all) gate verdicts."""
+        view = [
+            {
+                "decision": decisions.get(c["name"], c["decision"]),
+                "deterministic": c["deterministic"],
+                "assessment": c.get("assessment"),
+            }
+            for c in checks
+        ]
+        composed = compose(view, with_assessment)
+        verdict = composed
+        aggregate_binds = False
+        if gates is not None:
+            verdict = worst([composed, *gates], default=composed)
+            aggregate_binds = max(SEVERITY[g] for g in gates) == SEVERITY[verdict]
+        if SEVERITY[verdict] == 0:
+            by = "per_check"
+        elif not has_det and verdict == "scale":
+            by = "ceiling"
+        elif aggregate_binds:
+            by = "aggregate"
+        else:
+            by = "per_check"
+        # The fourth clause: an unassessed result turns ALLOW into SCALE,
+        # and is named as decisive only when it is what changed the verdict.
+        if with_assessment and verdict == "allow" and has_unassessed(checks):
+            verdict, by = "scale", "not_assessed"
+        # The fifth clause (Amendment 4): a check below the stored minimum
+        # confidence turns ALLOW into SCALE, and is named as decisive only
+        # when it is what changed the verdict.
+        if verdict == "allow" and low:
+            verdict, by = "scale", "low_confidence"
+        return verdict, by
 
-    # The fifth clause (Amendment 4): a check below the stored minimum
-    # confidence turns ALLOW into SCALE, and is named as decisive only when
-    # it is what changed the verdict.
-    if final == "allow" and low:
-        final = "scale"
-        decided_by = "low_confidence"
+    gate_cvar: float | None = None
+    exact: bool | None = None
+    gates: tuple[str, str] | None = None
+    det_tied: list[str] = ["scale"]
+    all_tied: list[str] = []
+    if policy == "CVaRPolicy" and have_costs and judgeable:
+        if items_det:
+            det_gate, _, _, det_tied = judge_gate_cvar(items_det, config)
+        else:
+            det_gate = "scale"  # no deterministic evidence can support ALLOW
+        all_gate, gate_cvar, exact, all_tied = judge_gate_cvar(items_all, config)
+        gates = (det_gate, all_gate)
+    final, decided_by = settle(per_check, gates)
+
+    # Amendment 5. A record of an older schema was written by an engine
+    # that compared the costs exactly. At a near-tie it may hold either
+    # tied verdict, per check and for the gate: every outcome an honest
+    # engine could have reached is accepted. Records of the current schema
+    # get no such latitude.
+    near_tie = gates is not None and (
+        len(det_tied) > 1 or len(all_tied) > 1
+        or any(len(tied) > 1 for tied in per_check_tied.values())
+    )
+    accepted: dict[str, Any] | None = None
+    if near_tie and gates is not None and (
+        record.get("schema_version") in EITHER_TIED_VERDICT_VERSIONS
+    ):
+        # The stored per-check decisions, where each is one of its tied
+        # verdicts; the strict one otherwise (and that check is a mismatch).
+        stored_decisions = {
+            c["name"]: (
+                c["decision"] if c["decision"] in per_check_tied.get(c["name"], ())
+                else per_check[c["name"]]
+            )
+            for c in checks
+        }
+        accepted = {
+            "per_check": {name: list(tied) for name, tied in per_check_tied.items()},
+            "outcomes": sorted({
+                settle(stored_decisions, (det, every))
+                for det in det_tied for every in all_tied
+            }),
+        }
 
     # What can still be said when the verdict was not fully recomputed.
     floor, composed_stored = floor_from_stored(checks, with_assessment, bool(low))
@@ -373,4 +434,11 @@ def recompute_record(
             None if exact is None else ("exact" if exact else "comonotonic_bound")
         ),
         "judgeable": judgeable,
+        # True when two verdict costs of this record are within the
+        # near-tie tolerance. `accepted` is None unless the record is of a
+        # schema for which either tied verdict is accepted: then it holds
+        # the per-check verdicts and the (verdict, decided_by) pairs an
+        # honest engine of that version could have written.
+        "near_tie": near_tie,
+        "accepted": accepted,
     }

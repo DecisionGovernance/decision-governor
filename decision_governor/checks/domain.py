@@ -6,6 +6,7 @@ where graduated score is natural — with each violated rule named.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -31,6 +32,14 @@ _JSON_TYPES: dict[str, type | tuple[type, ...]] = {
 _SCHEMA_ANNOTATIONS = frozenset({
     "title", "description", "$comment", "examples", "default", "$schema", "$id",
 })
+# Every rule name this check evaluates. A name in context["domain_rules"]
+# that is not one of these (a misspelling, a rule from another version) is a
+# rule the caller wrote and nothing evaluated: the result is partial and the
+# name is given.
+RULE_NAMES = frozenset({
+    "min_length", "max_length", "required_sections", "forbidden_sections", "json_schema",
+})
+
 _TOP_LEVEL_KEYWORDS = frozenset({"required", "properties", "type"})
 _PROPERTY_KEYWORDS = frozenset({"type"})
 
@@ -163,7 +172,15 @@ class OutputDomain(CheckBase):
                     "evaluated: " + ", ".join(unimplemented)
                 )
 
+        unknown = sorted(repr(name) for name in rules if name not in RULE_NAMES)
+        if unknown:
+            gaps.append(
+                "unknown rule name, not evaluated: " + ", ".join(unknown)
+                + " (known: " + ", ".join(sorted(RULE_NAMES)) + ")"
+            )
         if configured == 0:
+            if unknown:
+                return self.skip("no known domain rule is configured; " + gaps[-1])
             return self.skip("no domain rules configured")
         if text is not None and not reading.complete:
             gaps.append(reading.reason)
@@ -216,8 +233,13 @@ class OutputDomain(CheckBase):
             if field in data and expected is not None:
                 value = data[field]
                 ok = isinstance(value, expected)
-                if expected is int and isinstance(value, bool):
-                    ok = False  # bool is not an integer for schema purposes
+                if declared in ("number", "integer") and (
+                    isinstance(value, bool)
+                    or (isinstance(value, float) and not math.isfinite(value))
+                ):
+                    # true is not a number, and neither is NaN or an
+                    # infinity (json.loads reads all three from a string).
+                    ok = False
                 if not ok:
                     found.append(
                         f"json_schema: property {field!r} is not of type "

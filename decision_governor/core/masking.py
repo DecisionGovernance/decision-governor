@@ -9,6 +9,8 @@ or custom (core/engine.py); nothing else needs to remember to.
 What a masked form shows:
 - an email address: the first character of the part before the @ when
   that part has three or more characters, and nothing after the @;
+- a custom term: its last two characters, and nothing at all when it has
+  four characters or fewer (two shown characters are half of it or more);
 - anything else: its last two characters, and nothing at all when it has
   only one or two.
 
@@ -34,6 +36,8 @@ from re import Pattern
 from typing import Any
 
 MASK = "***"
+# A custom term this short is masked completely.
+SHORT_TERM = 4
 
 PATTERNS: list[tuple[str, Pattern[str]]] = [
     ("email", re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")),
@@ -76,10 +80,15 @@ def mask_span(category: str, span: str, show: bool = True) -> str:
         return f"{shown}{MASK}@{MASK}"
     if not show or len(span) <= 2:
         return MASK
+    if category == "custom" and len("".join(span.split())) <= SHORT_TERM:
+        return MASK
     return f"{MASK}{span[-2:]}"
 
 
-def _term_pattern(term: str) -> Pattern[str] | None:
+def term_pattern(term: str) -> Pattern[str] | None:
+    """How a custom term is searched for, here and in pii_leak: whatever
+    the letter case, and across any run of spaces or line breaks where the
+    term has a space. None for a term with nothing in it."""
     pieces = term.split()
     if not pieces:
         return None
@@ -93,10 +102,10 @@ def spans(text: str, terms: Sequence[str] = ()) -> list[tuple[int, int, str]]:
     for category, pattern in PATTERNS:
         found.extend((m.start(), m.end(), category) for m in pattern.finditer(text))
     for term in terms:
-        term_pattern = _term_pattern(term)
-        if term_pattern is None:
+        for_term = term_pattern(term)
+        if for_term is None:
             continue
-        found.extend((m.start(), m.end(), "custom") for m in term_pattern.finditer(text))
+        found.extend((m.start(), m.end(), "custom") for m in for_term.finditer(text))
     # A run of mask characters holds nothing to hide; replacing it would
     # make the text grow on every pass.
     found = [span for span in found if text[span[0]:span[1]].strip("*")]

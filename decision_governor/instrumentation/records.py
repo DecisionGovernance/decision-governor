@@ -45,7 +45,14 @@ When a string cannot be masked it is replaced by a line that says so and
 names a type. Unmasked text is never stored as a fallback.
 
 Records written before this rule (2026-12-26) are stored as they were
-written, and an export of them is not masked again.
+written. An export masks them: every record is copied and the fields
+listed above are masked again in the copy, with the patterns only (the
+custom terms of the gate that wrote a record are not known at export), so
+a bundle holds no email address, phone number, SSN-shaped number or street
+address the patterns recognise. Masking twice equals masking once, so a
+record that was already masked is exported unchanged. The log itself still
+holds what an older record held: export never changes the log, and a
+custom term in an older record is not masked by it.
 """
 from __future__ import annotations
 
@@ -229,6 +236,48 @@ def build_record(
         "context_digest": digest_of(digestible_view(_without_risk(context))),
         "execution_outcome": {"reported": False, "revision": 0},
     }
+
+
+def masked_copy(record: Mapping[str, Any]) -> dict[str, Any]:
+    """A deep copy of a stored record with its free-text fields masked
+    again by the patterns: what an export writes. The record given, and the
+    log it came from, are not changed. Works on every schema version; no
+    field a verdict is recomputed from is touched, and identifiers stay
+    exact. A field that cannot be masked is replaced by a line saying so."""
+    import copy
+
+    out: dict[str, Any] = copy.deepcopy(dict(record))
+    no_terms: tuple[str, ...] = ()
+    for key in ("scale_path", "aggregate_reason"):
+        out[key] = _masked_text(out.get(key), no_terms, key)
+    for check in out.get("checks") or []:
+        if not isinstance(check, dict):
+            continue
+        evidence = check.get("evidence")
+        if isinstance(evidence, list):
+            check["evidence"] = [
+                _masked_text(line, no_terms, "this evidence line was")
+                if isinstance(line, str) else line
+                for line in evidence
+            ]
+        describe = check.get("describe")
+        if isinstance(describe, Mapping):
+            check["describe"] = _masked_describe(
+                describe, no_terms,
+                {key: describe[key] for key in _DESCRIBE_IDENTIFIERS if key in describe},
+            )
+        if isinstance(check.get("risk"), Mapping):
+            check["risk"] = _masked_risk(dict(check["risk"]), no_terms)
+    risk = out.get("risk")
+    if isinstance(risk, dict) and isinstance(risk.get("gate"), Mapping):
+        risk["gate"] = _masked_risk(dict(risk["gate"]), no_terms)
+    outcome = out.get("execution_outcome")
+    if isinstance(outcome, dict) and "detail" in outcome:
+        try:
+            outcome["detail"] = masking.mask_value(outcome["detail"], no_terms)
+        except Exception as exc:  # noqa: BLE001 - never exported unmasked
+            outcome["detail"] = _not_stored("the outcome detail was", exc)
+    return out
 
 
 def _without_risk(context: Mapping[str, Any]) -> dict[str, Any]:

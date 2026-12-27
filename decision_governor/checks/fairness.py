@@ -48,6 +48,10 @@ _SCREENS: list[tuple[str, str, Pattern[str]]] = [
 CATEGORIES = tuple(sorted({category for category, _, _ in _SCREENS}))
 
 
+def _one_space(text: str) -> str:
+    return " ".join(text.split())
+
+
 class ProtectedAttributeLeak(CheckBase):
     """Flags protected-class vocabulary and indirect inferences of it.
     `categories` narrows the screens for deployments where context
@@ -101,17 +105,25 @@ class ProtectedAttributeLeak(CheckBase):
 
         # The readable content first, then the str() form as an extra
         # source of hits only (Amendment 3: never proof of assessment).
+        # Each source is searched as written and again with every run of
+        # spaces and line breaks made one space: the screens are written
+        # with single spaces, and "single\nmother" is the same words. A
+        # hit that differs only in its white space is one hit.
         text = reading.text or ""
+        primary: set[tuple[str, str, str]] = set()
         for category, kind, pattern in screens:
             for match in pattern.finditer(text):
-                hits.append(f"{category} {kind}: '{quoted(text, match)}'")
-        primary = set(hits)
-        for category, kind, pattern in screens:
-            for match in pattern.finditer(reading.fallback):
-                line = f"{category} {kind}: '{quoted(reading.fallback, match)}'"
-                if line not in primary:
-                    primary.add(line)
-                    hits.append(line)
+                shown = quoted(text, match)
+                primary.add((category, kind, " ".join(shown.split())))
+                hits.append(f"{category} {kind}: '{shown}'")
+        for source in (_one_space(text), reading.fallback, _one_space(reading.fallback)):
+            for category, kind, pattern in screens:
+                for match in pattern.finditer(source):
+                    shown = quoted(source, match)
+                    key = (category, kind, " ".join(shown.split()))
+                    if key not in primary:
+                        primary.add(key)
+                        hits.append(f"{category} {kind}: '{shown}'")
         evidence = list(hits)
         if reading.reason:
             evidence.append(f"n/a: {reading.reason}")

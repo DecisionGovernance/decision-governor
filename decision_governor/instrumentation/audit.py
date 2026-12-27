@@ -19,6 +19,7 @@ a policy the verifier does not know), verify says INCOMPLETE, never PASS.
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -28,7 +29,7 @@ from decision_governor import __version__
 from decision_governor.instrumentation import _recompute
 from decision_governor.instrumentation.canonical import canonical_bytes, sha256_hex
 from decision_governor.instrumentation.errors import ExportRefused
-from decision_governor.instrumentation.records import now_iso
+from decision_governor.instrumentation.records import masked_copy, now_iso
 from decision_governor.instrumentation.redaction import cost_leftovers, redact_record
 from decision_governor.instrumentation.schema import (
     SCHEMA_VERSION,
@@ -260,12 +261,20 @@ def _write_bundle(
     """One single-version bundle; the manifest is built last, over the
     hashes of everything else.
 
+    Every record is first replaced by a masked COPY (records.masked_copy):
+    recognised personal data in an older record is not exported.
+
     With `redact_costs`, every record is replaced by a redacted COPY
     (redaction.redact_record) before anything is written, so no file in
     the bundle holds a cost value. The records passed in, and the log they
     came from, are not changed.
     """
     out.mkdir(parents=True, exist_ok=True)
+    # Every record is exported as a masked copy. For a record written since
+    # the third review that changes nothing; an older one may hold personal
+    # data its evidence quoted, and the bundle must not. The log keeps what
+    # it held.
+    records = [masked_copy(record) for record in records]
     if redact_costs:
         records = [redact_record(record) for record in records]
 
@@ -310,7 +319,7 @@ def _bundle_config(
         ):
             if key in risk and key not in config:
                 config[key] = risk[key]
-        if "costs" in risk and "costs" not in config:
+        if isinstance(risk.get("costs"), Mapping) and "costs" not in config:
             costs = dict(risk["costs"])
             if redact_costs:
                 # Names stay (the vocabulary is the point); values go.
@@ -349,6 +358,110 @@ def _record_config(
             {name: None for name in costs} if redacted else dict(costs)
         )
     return config
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _parameter_problems(
+    record: Mapping[str, Any], bundle_config: Mapping[str, Any]
+) -> list[str]:
+    """What stops this record's verdict from being re-run, by field. The
+    schema has already been checked; this covers the policy parameters the
+    recompute reads, which the schema does not list because they depend on
+    the policy. Empty when the record can be recomputed, or when its policy
+    is one this verifier does not re-judge (that is INCOMPLETE, not FAIL)."""
+    problems: list[str] = []
+    risk = record.get("risk")
+    if not isinstance(risk, Mapping):
+        return ["field 'risk' is not an object"]
+    policy = risk.get("policy")
+    if "policy" not in risk:
+        return ["risk missing 'policy'"]
+    if not isinstance(policy, str):
+        return ["risk.policy is not of type string"]
+
+    def number(key: str, low: float | None = None, high: float | None = None,
+               low_open: bool = False) -> None:
+        if key not in risk:
+            problems.append(f"risk missing {key!r}, which {policy} needs")
+            return
+        value = risk[key]
+        if not _is_number(value) or not math.isfinite(value):
+            problems.append(f"risk.{key} is not of type number")
+            return
+        if (low is not None and (value < low or (low_open and value == low))) or (
+            high is not None and value > high
+        ):
+            problems.append(f"risk.{key} value {value!r} is out of range")
+
+    for check in record.get("checks") or []:
+        block = check.get("risk") if isinstance(check, Mapping) else None
+        if block is None:
+            continue
+        if not isinstance(block, Mapping):
+            problems.append(f"check {check.get('name')!r}: risk is not an object")
+        elif "adjustment_factor" in block and not (
+            _is_number(block["adjustment_factor"])
+            and math.isfinite(block["adjustment_factor"])
+        ):
+            problems.append(
+                f"check {check.get('name')!r}: risk.adjustment_factor is not of type number"
+            )
+
+    if policy == "ThresholdPolicy":
+        number("scale_at")
+        number("abstain_at")
+    elif policy == "CVaRPolicy":
+        number("alpha", 0.0, 1.0, low_open=True)
+        number("scale_mitigation", 0.0, 1.0)
+        number("scale_friction", 0.0)
+        number("ceiling_fraction", 0.0, 1.0, low_open=True)
+        cost_map = risk.get("cost_map", {})
+        if not isinstance(cost_map, Mapping) or not all(
+            isinstance(key, str) and isinstance(value, str) for key, value in cost_map.items()
+        ):
+            problems.append("risk.cost_map is not an object of cost names")
+            cost_map = {}
+        default_cost = risk.get("default_cost")
+        if default_cost is not None and not isinstance(default_cost, str):
+            problems.append("risk.default_cost is not a cost name")
+            default_cost = None
+        costs = risk.get("costs")
+        redacted = bool(bundle_config.get("costs_redacted"))
+        if "costs" not in risk:
+            problems.append("risk missing 'costs', which CVaRPolicy needs")
+        elif not isinstance(costs, Mapping):
+            problems.append("risk.costs is not of type object")
+        else:
+            for name, value in costs.items():
+                if value is None and redacted:
+                    continue
+                if not _is_number(value) or not math.isfinite(value) or not value > 0:
+                    problems.append(
+                        f"risk.costs.{name} is not a positive number"
+                        + ("" if value is not None else
+                           " (null in a bundle that is not marked as redacted)")
+                    )
+            if "abstention" not in costs:
+                problems.append("risk.costs missing 'abstention'")
+            for check in record.get("checks") or []:
+                name = check.get("name") if isinstance(check, Mapping) else None
+                if not isinstance(name, str):
+                    continue
+                cost_name = cost_map.get(name, default_cost)
+                if cost_name is None:
+                    problems.append(
+                        f"check {name!r} has no cost: risk.cost_map has no entry for it "
+                        "and there is no risk.default_cost"
+                    )
+                elif cost_name not in costs:
+                    problems.append(
+                        f"check {name!r} is mapped to cost {cost_name!r}, which "
+                        "risk.costs does not hold"
+                    )
+    return problems
 
 
 class VerifyResult:
@@ -707,10 +820,27 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
             )
     model_backed = 0
     model_backed_unverified = 0
+    near_ties = 0
     for record in records:
-        derived = _recompute.recompute_record(
-            record, _record_config(record, bundle_config)
-        )
+        # A record can pass the schema and still not be one the rules can
+        # be re-run on (a policy parameter missing or of the wrong type).
+        # That is a FAIL naming the field, never a traceback.
+        unusable = _parameter_problems(record, bundle_config)
+        if unusable:
+            result.problems.extend(
+                f"record {record.get('record_id')}: {problem}" for problem in unusable
+            )
+            continue
+        try:
+            derived = _recompute.recompute_record(
+                record, _record_config(record, bundle_config)
+            )
+        except Exception as exc:  # noqa: BLE001 - whatever is wrong with it, say FAIL
+            result.problems.append(
+                f"record {record.get('record_id')}: could not be recomputed from its "
+                f"stored fields ({type(exc).__name__})"
+            )
+            continue
         learned = sum(1 for check in record["checks"] if not check["deterministic"])
         # Amendment 4: the record must name exactly the checks below its
         # minimum confidence. Checked whatever the policy, from the stored
@@ -745,13 +875,34 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
         model_backed += learned
         result.recomputed += 1
         fields: dict[str, tuple[Any, Any]] = dict(low_fields)
-        if derived["decision"] is not None and derived["decision"] != record["decision"]:
-            fields["decision"] = (record["decision"], derived["decision"])
-        if (
-            derived["decided_by"] is not None
-            and derived["decided_by"] != record["decided_by"]
-        ):
-            fields["decided_by"] = (record["decided_by"], derived["decided_by"])
+        accepted = derived["accepted"]
+        if accepted is not None:
+            # Amendment 5: an older record at a near-tie may hold either of
+            # the tied verdicts. The pair must be one an honest engine of
+            # that version could have written.
+            near_ties += 1
+            outcomes = [tuple(pair) for pair in accepted["outcomes"]]
+            if (record["decision"], record["decided_by"]) not in outcomes:
+                if record["decision"] not in {verdict for verdict, _ in outcomes}:
+                    fields["decision"] = (
+                        record["decision"],
+                        " or ".join(dict.fromkeys(verdict for verdict, _ in outcomes)),
+                    )
+                else:
+                    fields["decided_by"] = (
+                        record["decided_by"],
+                        " or ".join(dict.fromkeys(
+                            by for verdict, by in outcomes if verdict == record["decision"]
+                        )),
+                    )
+        else:
+            if derived["decision"] is not None and derived["decision"] != record["decision"]:
+                fields["decision"] = (record["decision"], derived["decision"])
+            if (
+                derived["decided_by"] is not None
+                and derived["decided_by"] != record["decided_by"]
+            ):
+                fields["decided_by"] = (record["decided_by"], derived["decided_by"])
         stored_barred = sorted(record.get("risk", {}).get("allow_barred_by_ceiling", []))
         if derived["allow_barred_by_ceiling"] != stored_barred:
             fields["allow_barred_by_ceiling"] = (
@@ -773,12 +924,24 @@ def verify(bundle_dir: str | Path) -> VerifyResult:
             fields["enumeration"] = (stored_enum, derived["enumeration"])
         for check in record["checks"]:
             recomputed = derived["per_check"] and derived["per_check"].get(check["name"])
-            if recomputed is not None and recomputed != check["decision"]:
+            if accepted is not None and check["name"] in accepted["per_check"]:
+                tied = accepted["per_check"][check["name"]]
+                if check["decision"] not in tied:
+                    fields[f"check:{check['name']}"] = (check["decision"], " or ".join(tied))
+            elif recomputed is not None and recomputed != check["decision"]:
                 fields[f"check:{check['name']}"] = (check["decision"], recomputed)
         if fields:
             result.mismatches.append(
                 {"record_id": record["record_id"], "fields": fields}
             )
+    if near_ties:
+        result.notes.append(
+            f"near-tie: {near_ties} of {len(records)} records hold two verdict costs "
+            f"within {_recompute.NEAR_TIE_REL_TOL:g} of each other (relative). For "
+            f"schema {bundle_version} either tied verdict is accepted, because the "
+            "engine that wrote these records compared the costs exactly and could "
+            "have chosen either"
+        )
     if model_backed:
         result.notes.append(
             f"{model_backed} model-backed check results re-verified from stored "

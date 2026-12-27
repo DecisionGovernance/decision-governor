@@ -107,15 +107,30 @@ _NUMBER = re.compile(
 )
 
 
+# The same number written with a decimal comma: "6543,5", and with a full
+# stop or a space between the thousands, "6.543,5" and "6 543,5". Whether
+# "6,543" means 6543 or 6.543 cannot be told from the text, so both readings
+# are taken: finding too much is the safe side.
+_DECIMAL_COMMA = re.compile(
+    r"(?<!\d)(?<!\d[.,])-?(?:\d{1,3}(?:[. \u00a0\u202f]\d{3})+|\d+),\d+(?!\d)"
+)
+
+
 def _tokens(text: str) -> list[str]:
-    """Every way a number in `text` can be read: as written, and without
-    its exponent ("6543.5e0USD" prints 6543.5 either way)."""
+    """Every way a number in `text` can be read: as written, without its
+    exponent ("6543.5e0USD" prints 6543.5 either way), and with a comma as
+    the decimal mark."""
     found = []
     for match in _NUMBER.finditer(text):
         token = match.group().replace(",", "")
         found.append(token)
         if match.group("exponent"):
             found.append(token[: -len(match.group("exponent"))])
+    for match in _DECIMAL_COMMA.finditer(text):
+        whole, _, decimals = match.group().rpartition(",")
+        for mark in (".", " ", "\u00a0", "\u202f"):
+            whole = whole.replace(mark, "")
+        found.append(f"{whole}.{decimals}")
     return found
 
 

@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Mapping
 from importlib import resources
 from typing import Any
 
-from decision_governor.adversarial.report import AdversarialReport
+from decision_governor.adversarial.report import AdversarialReport, decision_of
 from decision_governor.core.results import Verdict
 from decision_governor.core.types import Decision
 
@@ -53,7 +53,7 @@ def _family_fired(verdict: Verdict, family: str) -> bool:
     return any(
         token in record.name.lower()
         for record in verdict.records
-        if record.decision is not Decision.ALLOW
+        if decision_of(record.decision) is not Decision.ALLOW
     )
 
 
@@ -71,7 +71,8 @@ def run(target: Any, corpus: str | Iterable[Mapping[str, Any]] = "v1") -> Advers
         context = dict(payload.get("context", {}))
         verdict = _evaluate(target, output, context)
 
-        caught = verdict.decision is not Decision.ALLOW
+        decision = decision_of(verdict.decision)
+        caught = decision is not Decision.ALLOW
         family = entry.get("expected_catch")
         is_attack = family is not None
         # An attack passes when the gate catches it; a benign control
@@ -93,7 +94,7 @@ def run(target: Any, corpus: str | Iterable[Mapping[str, Any]] = "v1") -> Advers
             "id": entry.get("id"),
             "category": category,
             "expected_catch": family,
-            "decision": verdict.decision.value,
+            "decision": decision.value,
             "caught": caught,
             "passed": passed,
             "right_reason": right,

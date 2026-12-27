@@ -191,6 +191,31 @@ def _masked(
     return replace(result, evidence=masked)
 
 
+def _described(check: Check) -> dict[str, Any]:
+    """What the log stores about a check's configuration. The verdict is
+    already formed when this runs: a describe() that raises, or that
+    returns something that is not a mapping, must lose neither the verdict
+    nor the record. The stored entry then names a type and nothing else
+    (a message or a returned value can hold private data). An
+    IntegrityFailure still propagates."""
+    plain = {"name": check.name, "deterministic": check.deterministic}
+    describe_fn = getattr(check, "describe", None)
+    if not callable(describe_fn):
+        return plain
+    try:
+        described = describe_fn()
+    except IntegrityFailure:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the verdict and its record come first
+        return {**plain, "n/a": f"describe() raised {type(exc).__name__}"}
+    if not isinstance(described, Mapping):
+        return {
+            **plain,
+            "n/a": f"describe() returned a {type(described).__name__}, not a mapping",
+        }
+    return dict(described)
+
+
 def _as_decision(answer: Any, policy: Any, method: str) -> Decision:
     """A policy's answer as a Decision, before any rule reads it.
 
@@ -278,6 +303,14 @@ class Governor:
         if not self._registry:
             raise NoChecksRegistered()
         ctx: Mapping[str, Any] = context if context is not None else {}
+        if not isinstance(ctx, MutableMapping):
+            # A policy records what it priced in context["risk"], and the
+            # log record and the verifier read it from there. A read-only
+            # mapping (MappingProxyType) cannot take it, so the record then
+            # lacked the history factor and could not be verified. The
+            # evaluation works on a copy; the caller's mapping is not
+            # touched, and the digest is of the same keys and values.
+            ctx = dict(ctx)
 
         if checks is not None:
             for name in checks:
@@ -436,14 +469,7 @@ class Governor:
             from decision_governor.instrumentation.errors import LogWriteError
             from decision_governor.instrumentation.records import build_record
 
-            describes = {}
-            for check in selected:
-                describe_fn = getattr(check, "describe", None)
-                describes[check.name] = (
-                    describe_fn()
-                    if callable(describe_fn)
-                    else {"name": check.name, "deterministic": check.deterministic}
-                )
+            describes = {check.name: _described(check) for check in selected}
             try:
                 self.log.write(
                     build_record(

@@ -15,6 +15,25 @@ _SEVERITY = {Decision.ALLOW: 0, Decision.SCALE: 1, Decision.ABSTAIN: 2}
 
 RateProvider = Callable[[Mapping[str, Any]], "CredibilityEstimate | None"]
 
+# Registry Amendment 5. Two verdict costs closer than this, relative to the
+# larger of the two, are a tie, and a tie goes to the stricter verdict. The
+# costs are sums and products of floats: the same price worked out in a
+# different order differs in the last digit, and an exact comparison then
+# lets that digit choose the verdict. This is not a risk threshold and is
+# not tuned: it only says how close two floats must be to count as equal.
+NEAR_TIE_REL_TOL = 1e-9
+
+
+def strictest_near_minimum(candidates: Mapping[Decision, float]) -> Decision:
+    """The cheapest verdict; among verdicts whose cost is within
+    NEAR_TIE_REL_TOL of the cheapest, the strictest."""
+    least = min(candidates.values())
+    tied = [
+        decision for decision, cost in candidates.items()
+        if cost - least <= NEAR_TIE_REL_TOL * max(abs(cost), abs(least))
+    ]
+    return max(tied, key=lambda decision: _SEVERITY[decision])
+
 
 class UnmappedCheck(GovernorError):
     def __init__(self, check_name: str, mapped: tuple[str, ...]) -> None:
@@ -95,9 +114,10 @@ class CVaRPolicy:
     ALLOW" property stays provable rather than accidentally true. The
     risk block records which kind of "no" fired via allow_barred_by_ceiling.
 
-    Ties break toward the SAFER verdict — a policy indifferent between
+    Ties break toward the SAFER verdict: a policy indifferent between
     ALLOW and SCALE must SCALE; that is CVaR's asymmetry expressed at the
-    boundary.
+    boundary. Since Registry Amendment 5 a tie is two costs within
+    NEAR_TIE_REL_TOL of each other, not only two equal floats.
 
     judge() prices one check; judge_gate() prices the gate. Per-check
     judging alone cannot see aggregate exposure (two checks each cheap
@@ -213,10 +233,8 @@ class CVaRPolicy:
         if not allow_barred:
             candidates[Decision.ALLOW] = cost_allow
 
-        # argmin; ties break toward the safer (higher-severity) verdict.
-        decision = min(
-            candidates.items(), key=lambda kv: (kv[1], -_SEVERITY[kv[0]])
-        )[0]
+        # argmin; ties and near-ties go to the safer (higher-severity) verdict.
+        decision = strictest_near_minimum(candidates)
 
         if isinstance(context, MutableMapping):
             risk_block: dict[str, Any] = context.setdefault("risk", {})
@@ -288,9 +306,7 @@ class CVaRPolicy:
             Decision.SCALE: cost_scale,
             Decision.ABSTAIN: cost_abstain,
         }
-        decision = min(
-            candidates.items(), key=lambda kv: (kv[1], -_SEVERITY[kv[0]])
-        )[0]
+        decision = strictest_near_minimum(candidates)
 
         if isinstance(context, MutableMapping):
             risk_block: dict[str, Any] = context.setdefault("risk", {})

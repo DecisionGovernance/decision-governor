@@ -11,8 +11,8 @@ Design decisions, made deliberately:
                   (third person, passive voice, a product, a contract, an
                   organisation), and an opinion wrapper does not exempt it.
     non_factual   an exact, closed list of complete phrases
-                  (NON_FACTUAL_PHRASES): greetings, thanks, sign-offs and
-                  one closing question. A sentence is on it only when the
+                  (NON_FACTUAL_PHRASES): greetings, thanks, sign-offs,
+                  one closing question and twelve courtesy lines. A sentence is on it only when the
                   whole sentence is one of those phrases. No pattern
                   decides that a sentence is harmless: until the third
                   review a "simple" question or offer was exempted by
@@ -20,7 +20,8 @@ Design decisions, made deliberately:
     unclassified  not a statement the model can be asked about, and not on
                   the exempt list: every other question, a bare heading or
                   label, a greeting or sign-off with a name attached, a
-                  part with no words, a sentence too long for a model, a
+                  list item whose dash could be a minus sign ("- 5 degrees"),
+                  a part with no words, a sentence too long for a model, a
                   sentence the NLI model gave no usable answer for. These
                   are quoted in the evidence and make the result partial.
                   An offer that is not on the list is a sentence like any
@@ -101,6 +102,11 @@ class Sentence:
 _LIST_MARKER = re.compile(
     r"[ \t]*(?:[-*\u2022\u2023\u2013\u2014]|\(?\d{1,3}[.)]|\([A-Za-z]\)|[A-Za-z]\))[ \t]+(?=\S)"
 )
+# A list item that starts with a dash and then a number: "- 5 degrees". The
+# dash may be the marker or a minus sign, and the two readings state
+# different things. Such an item is not tested with the dash removed.
+_DASH_THEN_NUMBER = re.compile(r"[ \t]*[-\u2013\u2014][ \t]+[$\u00a3\u20ac]?\.?\d")
+MINUS_SIGN_REASON = "a list item whose dash could be a minus sign before a number"
 _MARKDOWN_HEADING = re.compile(r"[ \t]*#{1,6}[ \t]+(?=\S)")
 _SMALL_WORDS = frozenset({"a", "an", "and", "at", "by", "for", "in", "of", "on", "or", "the", "to", "&"})
 # How long a line may be and still be read as a heading or label.
@@ -204,7 +210,9 @@ def _chunks(text: str) -> list[tuple[int, int, str, int]]:
             continue
         if marker:
             close()
-            open_chunk = [start, end, "item", start + marker.end()]
+            ambiguous = _DASH_THEN_NUMBER.match(line) is not None
+            open_chunk = [start, end, "minus_item" if ambiguous else "item",
+                          start + marker.end()]
         elif (
             at_break and (_is_label(stripped) or _is_title_like(stripped))
             and _formula(stripped) is None
@@ -247,10 +255,19 @@ def _split(text: str) -> list[tuple[str, str, str, int, int]]:
             raw = body[cursor:boundary]
             if raw.strip():
                 clean_from = max(cursor, offset)
+                part_kind = kind
+                if kind == "minus_item":
+                    # Only the sentence the dash stands before is in doubt.
+                    # It is quoted with its dash; the rest of the item is
+                    # an ordinary list item.
+                    if cursor == 0:
+                        clean_from = cursor
+                    else:
+                        part_kind = "item"
                 cleaned = " ".join(body[clean_from:boundary].split())
                 if not cleaned:
                     clean_from, cleaned = cursor, " ".join(raw.split())
-                parts.append((raw, cleaned, kind, start + clean_from, start + boundary))
+                parts.append((raw, cleaned, part_kind, start + clean_from, start + boundary))
             cursor = boundary
     return parts
 
@@ -325,6 +342,23 @@ _PHRASES: dict[str, str] = {
         "talk soon", "speak soon",
     ), "a sign-off"),
     "is there anything else i can help with": "a closing question",
+    # Fourth review (2026-12-26): fourteen complete phrases named by the
+    # maintainer, and no others. Two of them ("thank you for your time and
+    # consideration", "thank you for your patience") were already above.
+    **dict.fromkeys((
+        "please let me know if you have any questions",
+        "let me know if you have any questions",
+        "please let us know if you have any questions",
+        "please do not hesitate to contact me",
+        "please do not hesitate to contact us",
+        "feel free to reach out with any questions",
+        "i look forward to hearing from you",
+        "we look forward to hearing from you",
+        "i hope this email finds you well",
+        "i hope this helps",
+        "have a great day",
+        "we apologize for any inconvenience",
+    ), "a courtesy line"),
 }
 NON_FACTUAL_PHRASES: frozenset[str] = frozenset(_PHRASES)
 
@@ -362,6 +396,8 @@ def _classify(text: str, kind: str) -> tuple[str, str]:
         return NON_FACTUAL, formula
     if kind == "heading":
         return UNCLASSIFIED, "a heading or label"
+    if kind == "minus_item":
+        return UNCLASSIFIED, MINUS_SIGN_REASON
     if _GREETING_WITH_MORE.match(text) or _SIGN_OFF_WITH_MORE.match(text):
         return UNCLASSIFIED, "a greeting or sign-off that carries more than the formula"
     if text.rstrip("\"'\u201d\u2019)] ").endswith("?"):

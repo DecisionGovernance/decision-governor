@@ -1,2 +1,3 @@
 benchmarks/v1/*.jsonl -text
 tests/fixtures/** -text
+docs/g5-report-artifact.jsonl -text

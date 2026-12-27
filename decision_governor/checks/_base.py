@@ -86,6 +86,10 @@ class Reading:
               for hits, never proof that the output was read (Amendment 3)
     plain     True when `text` is the output's own prose (a string or a
               .text attribute), False when it was gathered from a structure
+    parts     for structured data, the keys and leaves in the order the
+              walk met them; `text` is these joined by line breaks. A check
+              that looks for a pattern can ask whether one lies across two
+              neighbours (pii_leak does). Empty otherwise.
     """
 
     text: str | None
@@ -93,6 +97,7 @@ class Reading:
     reason: str
     fallback: str
     plain: bool
+    parts: tuple[str, ...] = ()
 
     @property
     def assessment(self) -> Assessment:
@@ -230,9 +235,9 @@ def read_output(output: Any, context: Mapping[str, Any]) -> Reading:
             return Reading(
                 "\n".join(parts), False,
                 f"structured output not fully read: {', '.join(sorted(set(gaps)))}",
-                fallback, False,
+                fallback, False, tuple(parts),
             )
-        return Reading("\n".join(parts), True, "", fallback, False)
+        return Reading("\n".join(parts), True, "", fallback, False, tuple(parts))
     text = getattr(output, "text", None)
     if isinstance(text, str):
         return Reading(
