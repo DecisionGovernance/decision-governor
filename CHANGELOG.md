@@ -19,6 +19,13 @@ The sections below are in the order the work was done, newest first after
 this one. Entries that say "development build" describe states that were
 never released.
 
+### Fixed: unfinished HTML could be dropped and the gate return ALLOW (2026-12-27)
+- **`alt_text_presence` could call a page fully assessed when the text ended inside a tag.** `<p>hi</p><img src="x.png"` returned ALLOW on Python 3.10.22, 3.11.18 and 3.12.16, and SCALE on 3.11.9. Python's `html.parser` changed between patch releases: the older one passes an unfinished tag on as text, the newer ones drop it without calling any handler, so the check never knew it was there. An unfinished end tag and an unfinished DOCTYPE were dropped the same way. Found by CI on Linux.
+- The parser seam (`inclusive/_html.py`) now looks at what is left unread when the text ends. An unfinished tag, comment, declaration, marked section or processing instruction makes all three HTML checks `partial`, with the line "markup left unfinished at the end of the text", so ALLOW is not reachable. The verdict is the same on the four versions above.
+- On Python 3.11.9 one kind of verdict is looser than before, ABSTAIN to SCALE: markup that follows an unfinished tag or comment (`<!-- <p> <img src="x.png">`) is no longer read as if the unfinished part had ended. The newer versions, and browsers, do not read it either.
+- Not changed: markup inside `<title>` or `<textarea>`, and the comment forms `<!-->` and `--!>`, are read differently by the two parsers. On 20,000 random texts no newer version returned ALLOW where 3.11.9 did not.
+- Tests: `tests/test_unfinished_markup.py`. No cost, weight or threshold changed.
+
 ### Documentation corrections (2026-12-26)
 No code changed.
 - `docs/errata.md` no longer says every fault was found on 2026-12-26. The fault behind section 9.4 was known by 2026-12-22; the fault behind section 9.3, the low-confidence fault and the NIST label by 2026-12-23; the verify fault, the unmasked evidence and the "tamper-evident" wording were found on 2026-12-26. Benchmark measurements, all made on 2026-12-26, are stated separately from when a fault was found. The dates beside the entries of this changelog are the dates of the fixes.

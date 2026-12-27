@@ -158,6 +158,26 @@ class _ElementCollector(HTMLParser):
     def unknown_decl(self, data: str) -> None:
         self.oddities.append("a marked section")
 
+    def close(self) -> None:
+        """End of the text. What the parser has not consumed by now starts
+        with markup that never finished: a tag, a comment, a declaration.
+
+        What HTMLParser.close() does with it depends on the Python patch
+        release: 3.11.9 passes it to handle_data, 3.10.22, 3.11.18 and
+        3.12.16 drop an unfinished tag without calling any handler. So it is
+        taken here, before close() sees it: named as unread, and kept as
+        text, which is never read as an element. Script and style text may
+        hold a "<" and stays with the parser; those tags are on no
+        allowlist.
+        """
+        unread = self.rawdata
+        in_raw_text = bool(self._stack) and self._stack[-1].tag in ("script", "style")
+        if "<" in unread and not in_raw_text:
+            self.oddities.append("markup left unfinished at the end of the text")
+            self._text(unread)
+            self.rawdata = ""
+        super().close()
+
 
 @dataclass
 class Document:
