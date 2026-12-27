@@ -261,7 +261,7 @@ How to read this:
 - **The realistic group** (complete messages with greetings, sign-offs and courtesy lines) was seen before the last change to the claims check was designed. Its 0.2.0 numbers are not an unseen test.
 - **v0.1.0's honest ALLOWs are not all correct approvals.** The last row of each table says in how many of them every labelled statement was checked. Where v0.1.0 allowed a false text, the false statement had never been checked.
 - **A false text at SCALE** was sent to a person. No check found the false statement.
-- The 0.2.0 column was measured at commit `928b185`. The commits after it change no check, policy or engine code these results depend on.
+- The held-out file was run once, at commit `928b185`, and was not run again. The other four groups were run again at commit `e0b8b32`, the code of this release, with the same result in every cell ([report](benchmarks/v1/report-2026-12-26-e0b8b32.md)). Between the two commits no claims check, policy or engine code changed.
 
 The full report, with every case, is [`benchmarks/v1/report-2026-12-26-v0.1.0-vs-current-heldout.md`](benchmarks/v1/report-2026-12-26-v0.1.0-vs-current-heldout.md).
 

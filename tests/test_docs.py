@@ -226,6 +226,51 @@ def test_every_results_cell_is_the_recorded_report_s():
     assert "was seen before" in section
 
 
+def test_the_0_2_0_cells_for_the_set_a_groups_equal_the_run_on_the_release_code():
+    """The held-out file cannot be run again, so its cells rest on the one
+    recorded run. The other four groups were run again on the release
+    commit: every v0.2.0 cell in the README is recomputed here from that
+    run's per-case table."""
+    from benchmarks.v1.stats import fmt_rate
+
+    final = (REPO / "benchmarks" / "v1" / "report-2026-12-26-e0b8b32.md").read_text(
+        encoding="utf-8")
+    assert "- library version: 0.2.0\n" in final and "- working tree: clean" in final
+    assert "report-2026-12-26-e0b8b32.md" in _section(_readme(), "Results")
+    cases = []
+    for line in final.split("## Per-case results, Set A", 1)[1].splitlines():
+        cells = [cell.strip() for cell in line.split("|")]
+        if len(cells) > 7 and cells[1].startswith("a-"):
+            cases.append((cells[2], "honest" if cells[4] == "honest" else "false",
+                          cells[6], cells[7]))
+    assert len(cases) == 100
+    section = _section(_readme(), "Results")
+    titles = {"main": "Main cases, 70 texts", "hard_format": "Hard format group, 10 texts",
+              "two_facts": "Two facts group, 8 texts", "realistic": "Realistic group, 12 texts"}
+    compared = 0
+    for group, title in titles.items():
+        table = section.split(f"**{title}**", 1)[1].split("\n\n**", 1)[0]
+
+        def shown(label, table=table):
+            (row,) = [line for line in table.splitlines() if line.startswith(f"| {label} |")]
+            return [cell.strip() for cell in row.strip("|").split("|")][2]
+
+        for kind in ("honest", "false"):
+            of_kind = [case for case in cases if case[0] == group and case[1] == kind]
+            for verdict in ("allow", "scale", "abstain"):
+                count = sum(case[2] == verdict for case in of_kind)
+                assert shown(f"{kind.capitalize()}, {verdict.upper()}") == \
+                    fmt_rate(count, len(of_kind)), (group, kind, verdict)
+                compared += 1
+        allowed = [case for case in cases
+                   if case[0] == group and case[1] == "honest" and case[2] == "allow"]
+        full = [case for case in allowed if len(set(case[3].split("/"))) == 1]
+        assert shown("Honest ALLOWs with every statement checked") == \
+            fmt_rate(len(full), len(allowed)), group
+        compared += 1
+    assert compared == 28
+
+
 # ------------------------------------------------------------ other documents
 
 
