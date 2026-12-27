@@ -7,16 +7,26 @@ and 6 (docs/registry-amendment-3.md, docs/registry-amendment-4.md,
 docs/registry-amendment-5.md, docs/registry-amendment-6.md) change frozen
 contracts or the behaviour of a built-in check.
 
-Version 0.1.0 has five defects that are fixed here: a gate could return ALLOW
+Version 0.1.0 has six defects that are fixed here: a gate could return ALLOW
 for content no check had assessed; exports made with `--redact-costs` kept the
 costs; evidence stored personal data unmasked; `governor audit verify`
-could print PASS for verdicts it had not recomputed; and registering a second
-check under a name already in use replaced the first without a word. Each has its own entry
+could print PASS for verdicts it had not recomputed; a lower confidence could
+loosen a verdict; and registering a second check under a name already in use
+silently replaced the first. Each has its own entry
 below. Corrections to the v0.1.0 technical report are in `docs/errata.md`.
 
 The sections below are in the order the work was done, newest first after
 this one. Entries that say "development build" describe states that were
 never released.
+
+### Documentation corrections (2026-12-26)
+No code changed.
+- `docs/errata.md` no longer says every fault was found on 2026-12-26. The fault behind section 9.4 was known by 2026-12-22; the fault behind section 9.3, the low-confidence fault and the NIST label by 2026-12-23; the verify fault, the unmasked evidence and the "tamper-evident" wording were found on 2026-12-26. Benchmark measurements, all made on 2026-12-26, are stated separately from when a fault was found. The dates beside the entries of this changelog are the dates of the fixes.
+- The documents count six known defects in 0.1.0, not five: a lower confidence could loosen a verdict.
+- README: the benchmark cases were written and labelled with an AI assistant, and the author reviewed the held-out file (correcting one case before use) and a sample of the others; it said "labelled by one person". The held-out note names every code change made after the held-out run. The one setting that relaxes a composition rule, `min_confidence=0.0`, is stated where the rules are. "FastAPI middleware" is "FastAPI integration". Code blocks are "run or checked".
+- README: the model library versions the results were measured with are stated, and a run on the newest versions the `llm` extra installs gave the same verdict for every Set A and Set B case (`benchmarks/v1/report-2026-12-26-newest-libraries.md`).
+- Known limit, now stated: a check named `__gate__` collides with the key of the gate's risk block. The fix is on the v0.3 roadmap.
+- Upgrade guide: the section for callers that feed their own results is numbered (5), so later sections moved down by one.
 
 ### Two last fixes (2026-12-26)
 `tests/test_final_fixes.py`. No cost, weight or threshold changed.
@@ -33,7 +43,7 @@ never released.
 - New documents: `docs/upgrading-to-0.2.md`, `docs/errata.md`, `docs/concepts.md`, `docs/audit-guide.md`, `docs/roadmap.md`, and issue templates.
 - A test that failed at random (it looked for a two-character string in a record that holds random identifiers) now looks in the text fields only.
 - `.claude/settings.json` is no longer tracked.
-- New contract test for callers that feed their own results to Governor through wrapper checks and a policy of their own (`tests/test_external_adapter.py`, a table of 24 cases). The table was also run on v0.1.0; the eleven differences are in `docs/upgrading-to-0.2.md`, "If you feed your own results to Governor".
+- New contract test for callers that feed their own results to Governor through wrapper checks and a policy of their own (`tests/test_external_adapter.py`, a table of 24 cases). The table was also run on v0.1.0; the eleven differences are in `docs/upgrading-to-0.2.md`, section 5, "If you feed your own results to Governor".
 
 ### Changed (behaviour changes)
 - Unassessed is not passed. `CheckResult` gains `assessment` (assessed, partial, not_assessed, not_applicable; last and defaulted). ALLOW now needs at least one deterministic check marked assessed and no selected check marked partial or not_assessed; otherwise the least strict verdict is SCALE. `decided_by` gains `not_assessed`, recorded only when this rule turned an ALLOW into a SCALE.

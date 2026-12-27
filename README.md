@@ -16,9 +16,9 @@ SCALE    execute in constrained form: human review, reduced limits, soft-delete
 ABSTAIN  decline, with reasons
 ```
 
-**The rule everything else serves:** only deterministic evidence can support `ALLOW`. The shipped model-backed checks (NLI, embeddings, an optional LLM judge) can make a verdict stricter and cannot make it less strict. Content a shipped check did not read is not allowed through, and a check that is not sure of its result cannot sit beside an `ALLOW`.
+**The rule everything else serves:** only deterministic evidence can support `ALLOW`. The shipped model-backed checks (NLI, embeddings, an optional LLM judge) can make a verdict stricter and cannot make it less strict. Content a shipped check did not read is not allowed through, and a check that is not sure of its result cannot sit beside an `ALLOW`. There is one stated exception to the last rule: a policy set to `min_confidence=0.0` switches the minimum confidence off.
 
-> **Version 0.2.0.** This release changes behaviour: read [Upgrading from 0.1.0](docs/upgrading-to-0.2.md) first. Version 0.1.0 has five known defects, listed under [Security](#security); do not use it. Statements in the v0.1.0 technical report that turned out to be wrong are corrected in [docs/errata.md](docs/errata.md).
+> **Version 0.2.0.** This release changes behaviour: read [Upgrading from 0.1.0](docs/upgrading-to-0.2.md) first. Version 0.1.0 has six known defects, listed under [Security](#security); do not use it. Statements in the v0.1.0 technical report that turned out to be wrong are corrected in [docs/errata.md](docs/errata.md).
 
 ---
 
@@ -257,17 +257,19 @@ A fixed benchmark, [`benchmarks/v1`](benchmarks/v1/), run on v0.1.0 and on the c
 
 How to read this:
 
-- **The held-out file** was not opened or run until 0.2.0's code was finished. It was run once on each version on 2026-12-26. It is now used and cannot serve as a held-out test again.
+- **The held-out file** was not run until the claims check was finished, and the AI assistant that wrote the fixes never opened it before that. It was run once on each version on 2026-12-26. It is now used and cannot serve as a held-out test again.
 - **The realistic group** (complete messages with greetings, sign-offs and courtesy lines) was seen before the last change to the claims check was designed. Its 0.2.0 numbers are not an unseen test.
-- **v0.1.0's honest ALLOWs are not all correct approvals.** The last row of each table says in how many of them every labelled statement was checked. Where v0.1.0 allowed a false text, the false statement had never been checked.
+- **v0.1.0's honest ALLOWs are not all correct approvals.** The last row of each table says in how many of them every labelled statement was checked. Where v0.1.0 allowed a false text, the false statement had never been checked. That holds for every false text it allowed in all five groups: 8 of 8, 23 of 23, 4 of 4, 3 of 3 and 1 of 1, in the order of the tables.
 - **A false text at SCALE** was sent to a person. No check found the false statement.
-- The held-out file was run once, at commit `928b185`, and was not run again. The other four groups were run again at commit `768b484`, the code of this release, with the same result in every cell ([report](benchmarks/v1/report-2026-12-26-768b484.md)). Between the two commits no claims check or policy code changed, and the engine changed only where these results do not pass: registering a duplicate name, and the evidence of a check whose optional packages are missing.
+- The held-out file was run once, at commit `928b185`, and was not run again. The other four groups were run again at commit `768b484`, with the same result in every cell ([report](benchmarks/v1/report-2026-12-26-768b484.md)).
+- **Code changed after the held-out run**, all of it outside the claims check and the policies: the cascade tool's tie-break (`c4f4763`); two docstrings (`0645aa4`); the label of one row of the NIST profile, the cascade's description and the version number (`6d9d704`); and, in `768b484`, `register()` refusing a second check under a name in use, the fixed message for a missing optional extra, and verify failing a record that repeats a check name. `768b484` is the last commit that changes library code. Every later commit, up to the one tagged `v0.2.0`, changes documents and tests only.
+- **Model libraries.** Every result here was measured with torch 2.13.0, transformers 5.14.1 and sentence-transformers 5.7.0 (Python 3.11.9, numpy 2.4.6). The four Set A groups and Set B were run again on 2026-12-26 in a clean environment with the newest versions the `llm` extra installed that day (torch 2.16.0, transformers 5.27.1, sentence-transformers 6.3.0): every verdict was the same, and so was every model answer to two decimals ([report](benchmarks/v1/report-2026-12-26-newest-libraries.md)). The held-out file was not run on the newer versions.
 
 The full report, with every case, is [`benchmarks/v1/report-2026-12-26-v0.1.0-vs-current-heldout.md`](benchmarks/v1/report-2026-12-26-v0.1.0-vs-current-heldout.md).
 
 ## Limits
 
-- **Synthetic data and small samples.** Every benchmark text is synthetic and was labelled by one person. The groups hold 8 to 70 texts, so the intervals are wide: 0 of 11 false texts allowed is compatible with a true rate of up to 0.285.
+- **Synthetic data and small samples.** Every benchmark text is synthetic. The cases were written and labelled with an AI assistant. The author reviewed the held-out file, correcting one case before use, and a sample of the others. The groups hold 8 to 70 texts, so the intervals are wide: 0 of 11 false texts allowed is compatible with a true rate of up to 0.285.
 - **The probabilities are not calibrated.** Nobody has measured that a reported 0.8 is right four times in five. There are no reported outcomes from use.
 - **The realistic group was seen before the last change was designed**, and the held-out file has no complete messages in it.
 - **Complete real messages usually go to a person.** A greeting with a name, a sign-off, a question, a request or a courtesy line the source does not confirm each make the verdict `SCALE`. On the realistic group all 6 honest messages returned `SCALE` and none returned `ALLOW`.
@@ -279,6 +281,7 @@ The full report, with every case, is [`benchmarks/v1/report-2026-12-26-v0.1.0-vs
 - **The hashes are not signatures.** A bundle's hashes show that its files were not changed by accident or in part. Anyone who can edit a bundle can re-seal it.
 - Personal data that no pattern and no custom term matches is stored in evidence as written.
 - Gate-level pricing assumes the checks fail independently, up to twelve checks; beyond that it uses a conservative bound.
+- **Do not name a check `__gate__`.** The policy keeps the gate's own risk block under that key. A gate holding a check of that name still returns the right verdict, but an export of its log can be refused. The fix is planned for v0.3.
 
 ## The audit round-trip
 
@@ -321,8 +324,7 @@ Three shipped checks are narrower than that, and say so in their results:
 
 **What text is stored, and what is masked.** A decision record holds text that checks, policies and callers wrote. The engine masks it in one place, for built-in and custom checks alike, before the verdict, its reasons, the log or an export holds it. Masked: every check's evidence, the aggregate reason, the stored copy of the scale path, every string and key a check's `describe()` returns (except its `name` and `class`), every string value a policy writes into `context["risk"]`, and the detail given to `report_outcome`. What is masked is whatever the `pii_leak` patterns match and every custom term the gate knows: `context["custom_terms"]`, the custom terms of a registered `PIILeak`, and the `mask_terms` of `claims_supported` and of the LLM judge. A term is found whatever its letter case and across line breaks, by masking and by `PIILeak` alike, and `custom_terms` given as one string is one term. A masked email shows nothing after the `@`; a custom term of up to four characters shows nothing at all, and neither does anything else of one or two characters; everything else shows its last two characters. Evidence that is not a list of strings, or that cannot be masked, is not stored: the check is recorded as `not_assessed` and the gate is `SCALE` at least.
 
-Not masked, because they are identifiers that must stay exact: check names, the gate name, the deployment name, the policy's class name and cost names. Do not build any of them from caller or output text. Also not covered: personal data that no pattern and no term matches; text a custom check cut before returning it (half an address is not recognised as an address); the `custom_terms` of an evaluation's context when its outcome is reported later; and custom terms in records written before this rule. An export masks every record again with the patterns, on the exported copy only, so recognised personal data in an older record is not exported; the log itself still holds it, because export never changes the log.
-- One helper does not follow the rule: the keyword guard inside the adversarial example gate (`decision_governor/adversarial/example.py`) reads `str(output)` and reports `assessed`. It is only ever given strings from the bundled corpus.
+Not masked, because they are identifiers that must stay exact: check names, the gate name, the deployment name, the policy's class name and cost names. Do not build any of them from caller or output text. Also not covered: personal data that no pattern and no term matches; text a custom check cut before returning it (half an address is not recognised as an address); the `custom_terms` of an evaluation's context when its outcome is reported later; and custom terms in records written before this rule. An export masks every record again with the patterns, on the exported copy only, so recognised personal data in an older record is not exported; the log itself still holds it, because export never changes the log. One helper does not follow the reading rule described above: the keyword guard inside the adversarial example gate (`decision_governor/adversarial/example.py`) reads `str(output)` and reports `assessed`. It is only ever given strings from the bundled corpus.
 
 One name holds one check: registering a different check under a name already in use raises `DuplicateCheck`, and replacing one is explicit, `gov.register(check, replace=True)`. A shipped check that cannot run because the `llm` extra is not installed is recorded as `not_assessed`, and its evidence and warning say which check and how to install the extra.
 
@@ -332,15 +334,15 @@ This promise covers the shipped checks. A custom check vouches for itself: `asse
 
 ## What's in the box
 
-**Checks:** safety (`claims_supported` via pinned NLI entailment · `pii_leak` with masked evidence · `output_domain` · `style_drift` against your own writing samples), fairness (`protected_attribute_leak` · a cohort-level `verdict_disparity` monitor), compliance (a checklist runner and a machine-readable NIST AI RMF profile that marks what it does not cover). **Adversarial toolkit:** a prompt-injection corpus · a perturbation harness · a simultaneous violation test (a Clayton copula that asks how much worse the tail is when checks fail together on the same output; it does not model failures spreading over time) · the confident-but-wrong statistic, usable in CI (`--fail-on "cbw>0.02"`). **Instrumentation:** the decision log, outcome callbacks, audit export and verify, monitoring hooks, and experimental IBNR and Kaplan-Meier estimators for outcomes that arrive late. **Integrations:** FastAPI middleware · an optional LLM-judge check (temperature 0, pinned model strings, never deterministic) · static WCAG checks for generated HTML (alt text, contrast, labels).
+**Checks:** safety (`claims_supported` via pinned NLI entailment · `pii_leak` with masked evidence · `output_domain` · `style_drift` against your own writing samples), fairness (`protected_attribute_leak` · a cohort-level `verdict_disparity` monitor), compliance (a checklist runner and a machine-readable NIST AI RMF profile that marks what it does not cover). **Adversarial toolkit:** a prompt-injection corpus · a perturbation harness · a simultaneous violation test (a Clayton copula that asks how much worse the tail is when checks fail together on the same output; it does not model failures spreading over time) · the confident-but-wrong statistic, usable in CI (`--fail-on "cbw>0.02"`). **Instrumentation:** the decision log, outcome callbacks, audit export and verify, monitoring hooks, and experimental IBNR and Kaplan-Meier estimators for outcomes that arrive late. **Integrations:** FastAPI integration · an optional LLM-judge check (temperature 0, pinned model strings, never deterministic) · static WCAG checks for generated HTML (alt text, contrast, labels).
 
 ## Design principles
 
 1. **Tighten-only.** A shipped learned check can be the reason an action was constrained, never the reason one was authorized.
 2. **Unassessed is not passed.** A check says what it did with the output, and a gate does not allow what was not read.
 3. **Low confidence never loosens.** Risk is the score alone.
-4. **Docs equal code.** The worked examples in the documentation are test fixtures, and every code block in this file is run by the test suite.
-5. **Safety properties live in code, not configuration.** There is no flag that relaxes the composition rules.
+4. **Docs equal code.** The worked examples in the documentation are test fixtures, and every code block in this file is run or checked by the test suite.
+5. **Safety properties live in code, not configuration.** There is no flag that relaxes the composition rules, with one stated exception: `min_confidence=0.0` on a policy switches the minimum-confidence rule off, and the record then shows 0.
 6. **Declared limits.** See [Limits](#limits) and [docs/errata.md](docs/errata.md).
 
 ## Documentation
@@ -356,19 +358,20 @@ This promise covers the shipped checks. A custom check vouches for itself: `asse
 
 ## Roadmap
 
-v0.3: separate facts in one sentence, facts inside questions, a policy checker, intervals on every displayed rate, async evaluation and timeouts, and a new held-out set. The participant pilot planned for October 2026 did not run. Details and parked items are in [docs/roadmap.md](docs/roadmap.md).
+v0.3: separate facts in one sentence, facts inside questions, a policy checker, intervals on every displayed rate, async evaluation and timeouts, a new held-out set, and a fix for the check name `__gate__`. The participant pilot planned for October 2026 did not run. Details and parked items are in [docs/roadmap.md](docs/roadmap.md).
 
 ## Security
 
-Version 0.1.0 has five known defects, all fixed in 0.2.0:
+Version 0.1.0 has six known defects, all fixed in 0.2.0:
 
 1. A gate could return `ALLOW` for content no check had assessed.
 2. Exports made with `--redact-costs` still held the costs in every record.
 3. Evidence stored personal data unmasked in the log and in exported bundles.
 4. `governor audit verify` could print `PASS` for verdicts it had not recomputed.
-5. Registering a second check under a name already in use replaced the first without a word, so a check that would have failed could vanish from a gate.
+5. A lower confidence could loosen a verdict: risk was the score times the confidence, so a less certain result was judged safer.
+6. Registering a second check under a name already in use silently replaced the first, so a check that would have failed could vanish from a gate.
 
-Upgrade, and see [Old logs and exports](docs/upgrading-to-0.2.md#8-old-logs-and-exports) for what to do with bundles and logs written by 0.1.0. To report a vulnerability, open a private report at <https://github.com/DecisionGovernance/decision-governor/security/advisories/new>.
+Upgrade, and see [Old logs and exports](docs/upgrading-to-0.2.md#9-old-logs-and-exports) for what to do with bundles and logs written by 0.1.0. To report a vulnerability, open a private report at <https://github.com/DecisionGovernance/decision-governor/security/advisories/new>.
 
 ## Citing
 

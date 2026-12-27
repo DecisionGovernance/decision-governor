@@ -13,6 +13,7 @@ The short version:
   0.1.0 never tested are now tested.
 - `governor audit verify` can exit with 3, and `governor audit export`
   refuses a folder that already holds an export.
+- Registering two checks under one name is now an error, `DuplicateCheck`.
 - Treat logs and bundles written by 0.1.0 as described under "Old logs and
   exports" below.
 
@@ -26,8 +27,11 @@ Each line gives the 0.1.0 result first.
 | A response object with a `.text` attribute is passed to the gate | read as text, ALLOW possible | `partial`, SCALE. Pass the text itself |
 | `claims_supported` with no fact source, or with text in which it tested nothing | ALLOW beside a clean deterministic check | SCALE |
 | A sentence with no first-person wording states something false | not tested, ALLOW | tested; ABSTAIN when contradicted, SCALE when not found |
+| A sentence with "I" or "we" and something verifiable (a number, a date, a title) | tested | tested, as before |
 | A sentence the fact source neither supports nor contradicts | ABSTAIN at usual costs when tested | SCALE (not found) |
-| A question, a greeting or sign-off with a name, a request, an offer, a wish | not tested, ALLOW | unclassified, SCALE |
+| A question, a greeting or sign-off with a name, a request, an offer, a wish | usually not tested, so ALLOW (one that held "I" or "we" and something verifiable was tested) | unclassified, SCALE |
+| A second check registered under a name already in use | replaced the first silently; the first check's results were lost | raises `DuplicateCheck`; nothing changes |
+| A shipped model-backed check, with the `llm` extra not installed | the exception left `evaluate` | `not_assessed`, SCALE at least; the evidence and the warning name the check and give `pip install "decision-governor[llm]"` |
 | Any check reports a confidence below 0.8 | cheaper, ALLOW more likely | SCALE at least |
 | A check at score 1 and confidence 0 | ALLOW | judged on the score: ABSTAIN at usual costs |
 | A check raises an exception | the exception left `evaluate` | recorded as `not_assessed`, SCALE at least |
@@ -118,7 +122,7 @@ Your check vouches for itself.
     dropped). It now raises `DuplicateCheck`. Register the defaults first
     and replace explicitly, or register only your own.
 
-## If you feed your own results to Governor
+## 5. If you feed your own results to Governor
 
 Some callers use none of the shipped checks. They compute results
 elsewhere, wrap each in a small object with `name`, `deterministic` and
@@ -166,7 +170,7 @@ means for your adapter:
   result at all, nothing unassessed) carries no reason line. Read
   `verdict.decided_by`.
 
-## 5. What a custom policy must know
+## 6. What a custom policy must know
 
 - `judge` answers are converted to `Decision`. The strings "allow", "scale"
   and "abstain" are accepted; anything else raises `InvalidPolicy`.
@@ -176,7 +180,7 @@ means for your adapter:
 - `governor audit verify` does not recompute a custom policy's verdicts.
   Bundles decided under one are INCOMPLETE.
 
-## 6. The command line and the audit API
+## 7. The command line and the audit API
 
 - **Three outcomes.** `governor audit verify` prints PASS (exit 0), FAIL
   (exit 1) or INCOMPLETE (exit 3). A script that tested for exit 1 must
@@ -198,7 +202,7 @@ means for your adapter:
 - **A `CVaRPolicy` record with no costs**, or with a check that has no
   mapped cost, is a FAIL. It was INCOMPLETE in development builds.
 
-## 7. The record
+## 8. The record
 
 - Record schema is 1.2. Each check entry carries `assessment`; the risk
   block carries `min_confidence` and `low_confidence`.
@@ -210,7 +214,7 @@ means for your adapter:
 - Schema 1.0 bundles written by 0.1.0 still verify, under the rules they
   were written with. The report says so.
 
-## 8. Old logs and exports
+## 9. Old logs and exports
 
 - **Redacted exports made by 0.1.0 contain the costs** in every record.
   Treat the costs as disclosed to anyone who received one. Export again
@@ -226,7 +230,7 @@ means for your adapter:
 - **A multi-version export written by a development build** has no index
   and fails verification until exported again.
 
-## 9. Monitors and thresholds of your own
+## 10. Monitors and thresholds of your own
 
 - The score of `claims_supported` no longer rises for a not found
   sentence. A monitor or alert that read that score sees lower values.

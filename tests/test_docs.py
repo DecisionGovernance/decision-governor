@@ -309,3 +309,93 @@ def test_the_roadmap_says_what_v0_3_holds_and_that_the_pilot_did_not_run():
                    "Intervals everywhere", "Async evaluation and timeouts", "new held-out set",
                    "October 2026 did not run"):
         assert needle in text, needle
+
+
+# ------------------------------- corrections made before the release
+
+
+def _per_case(report: str) -> dict[str, tuple[str, ...]]:
+    found: dict[str, tuple[str, ...]] = {}
+    for line in report.split("## Per-case results, Set A", 1)[1].splitlines():
+        cells = [cell.strip() for cell in line.split("|")]
+        if len(cells) > 7 and cells[1].startswith("a-"):
+            found[cells[1]] = (cells[6], cells[7], cells[8])
+    set_b = report.split("## Set B, unassessed content", 1)[1].split("## Per-case results", 1)[0]
+    for line in set_b.splitlines():
+        cells = [cell.strip() for cell in line.split("|")]
+        if len(cells) > 6 and re.fullmatch(r"b-\d+", cells[1]):
+            found[cells[1]] = (cells[5], cells[6])
+    return found
+
+
+def test_the_newest_model_libraries_gave_the_same_verdict_for_every_case():
+    folder = REPO / "benchmarks" / "v1"
+    recorded = (folder / "report-2026-12-26-768b484.md").read_text(encoding="utf-8")
+    newest = (folder / "report-2026-12-26-newest-libraries.md").read_text(encoding="utf-8")
+    old, new = _per_case(recorded), _per_case(newest)
+    assert len(old) == len(new) == 115 and old == new
+    assert not [case for case in new if case.startswith("ho-")]       # the held-out file was not run
+    section = _section(_readme(), "Results")
+    for report, packages in ((recorded, ("torch", "transformers", "sentence-transformers")),
+                             (newest, ("torch", "transformers", "sentence-transformers"))):
+        for package in packages:
+            version = re.search(rf"^- {package}: (\S+)$", report, re.MULTILINE).group(1)
+            assert f"{package} {version}" in section, (package, version)
+    assert "report-2026-12-26-newest-libraries.md" in section
+    assert "every verdict was the same" in section
+
+
+def test_the_false_statement_was_never_checked_in_every_group_as_the_readme_says():
+    report = REPORT.read_text(encoding="utf-8")
+    counts = re.findall(
+        r"false texts allowed whose false statement was never checked: (\d+)/(\d+) =", report)
+    assert counts == [("8", "8"), ("23", "23"), ("4", "4"), ("3", "3"), ("1", "1")]
+    assert "8 of 8, 23 of 23, 4 of 4, 3 of 3 and 1 of 1" in _section(_readme(), "Results")
+
+
+def test_six_known_defects_are_listed_wherever_they_are_counted():
+    readme = _readme()
+    assert readme.count("six known defects") == 2 and "five known defects" not in readme
+    security = _section(readme, "Security")
+    assert len(re.findall(r"^\d\. ", security, re.MULTILINE)) == 6
+    assert "lower confidence could loosen a verdict" in security
+    assert "silently replaced the first" in security
+    changelog = " ".join((REPO / "CHANGELOG.md").read_text(encoding="utf-8").split())
+    assert "Version 0.1.0 has six defects" in changelog
+    for name in NEW_DOCS + ["CHANGELOG.md"]:
+        text = (REPO / name).read_text(encoding="utf-8")
+        assert not re.search(r"\b(?:four|five) (?:known )?defects\b", text), name
+
+
+def test_the_one_setting_that_relaxes_a_rule_is_stated_where_the_rule_is():
+    readme = " ".join(_readme().split())
+    assert "cannot sit beside an `ALLOW`. There is one stated exception" in readme
+    assert "no flag that relaxes the composition rules, with one stated exception: " \
+           "`min_confidence=0.0`" in readme
+    assert "min_confidence=0.0" in (REPO / "docs" / "concepts.md").read_text(encoding="utf-8")
+
+
+def test_the_errata_date_each_fault_and_keep_measurement_apart():
+    text = " ".join((REPO / "docs" / "errata.md").read_text(encoding="utf-8").split())
+    assert "All of these were found on 2026-12-26" not in text
+    assert "section 9.4 was known by 2026-12-22" in text
+    assert "section 9.3, the low-confidence fault and the NIST label were known by 2026-12-23" \
+        in text
+    assert text.count("**Found.** Known by 2026-12-23.") == 3
+    assert text.count("**Found.** Known by 2026-12-22.") == 1
+    assert text.count("**Found.** 2026-12-26.") == 3
+    assert text.count("Measured on the benchmark later, on 2026-12-26") == 3
+
+
+def test_the_readme_says_how_the_cases_were_made_and_what_changed_after_the_held_out_run():
+    readme = " ".join(_readme().split())
+    assert "written and labelled with an AI assistant" in readme
+    assert "correcting one case before use, and a sample of the others" in readme
+    assert "labelled by one person" not in readme
+    assert "never opened it before that" in readme
+    for commit in ("928b185", "c4f4763", "0645aa4", "6d9d704", "768b484"):
+        assert f"`{commit}`" in readme, commit
+    assert "FastAPI integration" in readme and "FastAPI middleware" not in readme
+    assert "run or checked by the test suite" in readme
+    assert "Do not name a check `__gate__`" in readme
+    assert "__gate__" in (REPO / "docs" / "roadmap.md").read_text(encoding="utf-8")

@@ -6,9 +6,19 @@ August 2026, DOI 10.5281/zenodo.21852717). The report is archived and is
 not edited. Where the report and this page disagree, this page is right.
 
 Every entry gives what the report said, what is true, when it was found
-and what changed. Section numbers are the report's. All of these were
-found on 2026-12-26, in reviews of the code and on a fixed benchmark
-(`benchmarks/v1/`), after the release. None was found by a user report.
+and what changed. Section numbers are the report's. All were found after
+the release, and none by a user report. They were not all found on one
+day:
+
+- the fault behind section 9.4 was known by 2026-12-22;
+- the fault behind section 9.3, the low-confidence fault and the NIST label
+  were known by 2026-12-23;
+- the verify fault, the unmasked evidence and the "tamper-evident" wording
+  were found on 2026-12-26.
+
+A fixed benchmark (`benchmarks/v1/`) was first run on 2026-12-26. Where it
+later measured a fault that was already known, the entry says so
+separately: the measurement is not when the fault was found.
 
 The numbers below are counts on small synthetic sets. Each is given with
 its total; exact intervals are in the benchmark reports.
@@ -26,11 +36,14 @@ judged that like a clean result. The cap at SCALE applied only when a gate
 held no deterministic check at all. A gate holding a deterministic check
 that had not inspected the output returned ALLOW. On the benchmark's
 unassessed set (Set B, `baseline-v0.1.md`), v0.1.0 returned ALLOW for 7 of
-9 cases, among them an image object, an unknown object and raw bytes
-through `pii_leak`, `output_domain` with no rules configured, and a clean
-`pii_leak` beside a `claims_supported` that had tested nothing.
+9 cases. Five of the seven held content no check had read: an image
+object, an unknown object and raw bytes through `pii_leak`,
+`output_domain` with no rules configured, and a clean `pii_leak` beside a
+`claims_supported` that had tested nothing. The other two are the
+confidence fault of correction 3.
 
-**Found.** 2026-12-26, first review after release.
+**Found.** Known by 2026-12-23. Measured on the benchmark later, on
+2026-12-26: the Set B figures above are from that run.
 
 **Changed.** Registry Amendment 3 (`docs/registry-amendment-3.md`). Every
 check result now says what the check did: `assessed`, `partial`,
@@ -55,7 +68,9 @@ texts, and in every one of those the false statement was never checked.
 Of its 33 honest main ALLOWs, 7 had every statement checked
 (`report-2026-12-26-v0.1.0-vs-current-heldout.md`).
 
-**Found.** 2026-12-26, when the benchmark baseline was recorded.
+**Found.** Known by 2026-12-22. Measured on the benchmark later, on
+2026-12-26: the figures above are from the baseline and the held-out runs
+of that day.
 
 **Changed.** `claims_supported` now considers every sentence: each is
 tested unless it is on a short, exact list of phrases, and anything not
@@ -79,7 +94,8 @@ ABSTAIN; and a deterministic check at score 1 and confidence 0 gave ALLOW.
 Corrections 1 and 2 are also exceptions to the second sentence: a
 model-backed check that had tested nothing could sit beside an ALLOW.
 
-**Found.** 2026-12-26.
+**Found.** Known by 2026-12-23. Measured on the benchmark later, on
+2026-12-26: the two cases above (b-05 and b-08 of Set B) are from that run.
 
 **Changed.** Registry Amendment 4. Risk is the score alone. The policy
 declares a minimum confidence (0.8 by default); any check below it turns
@@ -153,8 +169,8 @@ mapped to cost structures, as GOVERN-4.1.
 "Organizational risk tolerances are determined and documented." GOVERN 4.1
 is a different subcategory, which cost structures do not evidence.
 
-**Found.** 2026-12-26. The wording was checked against airc.nist.gov the
-same day.
+**Found.** Known by 2026-12-23. The wording was checked against
+airc.nist.gov on 2026-12-26.
 
 **Changed.** In 0.2.0 the row is MAP-1.5 with the NIST wording. A report
 rendered from the v0.1.0 profile shows the wrong label.

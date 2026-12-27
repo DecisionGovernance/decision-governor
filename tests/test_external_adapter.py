@@ -311,7 +311,7 @@ def test_every_difference_from_0_1_0_is_stricter_and_is_in_the_upgrade_guide():
     assert len(changed_verdict) == 10 and all(now[n] == "scale" for n in changed_verdict)
     guide = (Path(__file__).resolve().parent.parent / "docs" / "upgrading-to-0.2.md").read_text(
         encoding="utf-8")
-    section = guide.split("## If you feed your own results to Governor", 1)[1].split("\n## ", 1)[0]
+    section = guide.split("## 5. If you feed your own results to Governor", 1)[1].split("\n## ", 1)[0]
     rows = [line for line in section.splitlines() if line.startswith("| ") and "0.1.0" not in line
             and not line.startswith("|---")]
     assert len(rows) == len(DIFFERENT_IN_0_1_0) == 11

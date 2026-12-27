@@ -26,6 +26,10 @@ in the library until a release says so.
    2026-12-26 and cannot serve as a held-out test again. v0.3 is measured
    on a new set, written and locked before any run, with complete messages
    in it.
+7. **The check name `__gate__`.** The policy keeps the gate's own risk
+   block under that key, so a check of that name collides with it: the
+   verdict is right, but an export of the log can be refused. v0.3 refuses
+   the name at registration, or moves the gate's block out of the way.
 
 ## Did not happen
 

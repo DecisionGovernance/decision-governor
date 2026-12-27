@@ -60,7 +60,9 @@ Risk is the score alone. The confidence is not multiplied into it.
 
 The policy declares a minimum confidence, 0.8 by default. If any check in
 the gate reports less, ALLOW becomes SCALE. The value is a policy choice.
-The probabilities the checks report are not calibrated.
+The probabilities the checks report are not calibrated. Setting
+`min_confidence=0.0` on a policy switches this rule off; it is the one
+setting that relaxes a composition rule, and the record then shows 0.
 
 ## How a gate's verdict is composed
 
@@ -69,7 +71,8 @@ The probabilities the checks report are not calibrated.
 3. With no deterministic check that assessed the output, the ceiling is
    SCALE.
 4. Any `partial` or `not_assessed` result turns ALLOW into SCALE.
-5. Any check below the minimum confidence turns ALLOW into SCALE.
+5. Any check below the minimum confidence turns ALLOW into SCALE (unless
+   the policy sets the minimum to 0).
 
 When the policy prices the whole gate, the verdict is the strictest of the
 composition above and the gate-level price. `decided_by` in the record
