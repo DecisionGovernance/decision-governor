@@ -11,8 +11,10 @@ street addresses.
   separately reported hard format group of 10 (lists, headings,
   abbreviations, sentences holding two or more facts), and a separately
   reported two facts group of 8 (one short sentence holding two facts, no
-  heading and no list; added in 1.5.0). Each text has its fact source and
-  one label per factual statement.
+  heading and no list; added in 1.5.0), and a separately reported
+  realistic group of 12 (complete messages with greetings, sign-offs,
+  courtesy lines and questions; added in 1.6.0). Each text has its fact
+  source and one label per factual statement.
 - `set_b_unassessed.jsonl`: Set B. Content that no registered check
   assessed, or that a check was not confident about. A case marked
   `"control": true` is shown in the report and left out of every rate.
@@ -60,7 +62,10 @@ contradicted, otherwise not found.
 In the main cases each statement is one sentence. In the hard format
 group and the two facts group a statement is a part of the text, quoted
 exactly. In the two facts group each text is one sentence and each of its
-two facts is one statement.
+two facts is one statement. In the realistic group a statement is one
+whole sentence, quoted exactly; greetings, sign-offs, thanks, wishes,
+requests and offers of future help are not factual statements and carry
+no label. A question or offer that states a fact is labelled by that fact.
 
 ## Running
 
@@ -69,6 +74,7 @@ python -m benchmarks.v1               # writes baseline-v0.1.md, refuses to over
 python -m benchmarks.v1 --print-lock  # prints the digests for the files as they are now
 python -m benchmarks.v1 --set-b-only  # runs Set B alone, writes addendum-<date>-set-b.md
 python -m benchmarks.v1 --group two_facts  # runs one Set A group alone, writes addendum-<date>-two-facts.md
+python -m benchmarks.v1 --group realistic  # the same for the realistic group
 ```
 
 The runner refuses to run when the config or any case file differs from
@@ -107,3 +113,11 @@ baseline", gives no overall Set A rate, and lists what was not run.
   headings, and its outcome was known before it was added; see
   `disclosures` in `config.json`. The earlier 80 Set A cases, Set B and the
   held-out file are unchanged. Results are in a dated addendum.
+- 1.6.0 (2026-12-26): a realistic group of 12 complete messages (a-rl-01
+  to a-rl-12) added to Set A before the fourth review's fixes: cover
+  letters, support replies and short business emails, 6 honest and 6
+  false, each false one with a single false fact among true ones, two of
+  them inside a polite question or offer. What was known when they were
+  written is in `disclosures` in `config.json`. The earlier 88 Set A
+  cases, Set B and the held-out file are unchanged. The "before" result is
+  in `addendum-2026-12-26-realistic.md`.

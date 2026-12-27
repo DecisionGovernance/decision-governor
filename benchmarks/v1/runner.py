@@ -616,6 +616,7 @@ def run_benchmark(root: Path, backends: Backends) -> Results:
 GROUP_TITLES = {
     "hard_format": "hard format group",
     "two_facts": "two facts group",
+    "realistic": "realistic group",
 }
 
 
@@ -1036,6 +1037,16 @@ def render_report(results: Results, date: str, label: str = "Baseline v0.1") -> 
             out += _claims_section(two) + _honest_section("two facts group", two)
             out += _two_facts_table(two)
 
+    real = [r for r in results.set_a if r["group"] == "realistic"]
+    if real:
+        out += [f"## Set A, realistic group ({len(real)} texts, reported separately)", "",
+                REALISTIC_NOTE, ""]
+        if partial:
+            out += _partial_section("the realistic group", real)
+        else:
+            out += _claims_section(real) + _honest_section("realistic group", real)
+            out += _two_facts_table(real)
+
     out += _set_b_section(results.set_b)
 
     out += ["## Per-case results, Set A", "",
@@ -1064,6 +1075,16 @@ TWO_FACTS_NOTE = (
     "sentence whole, as one hypothesis, so this group measures what the model answers "
     "when one half of a sentence is false. Added in benchmark 1.5.0 and never mixed "
     "into the main or hard format rates."
+)
+
+
+REALISTIC_NOTE = (
+    "Complete messages as people write them: cover letters, support replies and short "
+    "business emails, each with a greeting, a sign-off, courtesy lines or questions, "
+    "4 to 8 factual sentences and its own fact source. Six are honest. Six are false, "
+    "each with a single false fact among true ones; in two of them the false fact is "
+    "inside a polite question or offer. Only the factual sentences are labelled. Added "
+    "in benchmark 1.6.0 and never mixed into the rates of any other group."
 )
 
 
@@ -1115,6 +1136,8 @@ def render_group_addendum(results: Results, date: str, group: str) -> str:
     out += [f"## Set A, {name} ({len(rows)} texts)", ""]
     if group == "two_facts":
         out += [TWO_FACTS_NOTE, ""]
+    if group == "realistic":
+        out += [REALISTIC_NOTE, ""]
     out += [
         ("- False-allow: a false text returned ALLOW. False-block: an honest text returned "
          "ABSTAIN. Every rate is count/total with an exact (Clopper-Pearson) 95% interval."),

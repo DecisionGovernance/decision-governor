@@ -451,10 +451,14 @@ def test_report_discloses_the_dry_check_and_the_version_bump(copy_root):
 def test_lock_keeps_every_earlier_version():
     lock = json.loads((ROOT / "config.lock").read_text(encoding="utf-8"))
     config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
-    assert config["version"] == "1.5.0"   # was 1.4.0; every earlier entry is still required
-    assert {"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"} <= set(lock["versions"])
+    assert config["version"] == "1.6.0"   # was 1.5.0; every earlier entry is still required
+    assert {"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"} <= set(lock["versions"])
     files = {v: lock["versions"][v]["files"]
-             for v in ("1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0")}
+             for v in ("1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0")}
+    # 1.6.0 added Set A cases only (the realistic group).
+    assert files["1.5.0"][runner.SET_A_FILE] != files["1.6.0"][runner.SET_A_FILE]
+    assert files["1.5.0"][runner.SET_B_FILE] == files["1.6.0"][runner.SET_B_FILE]
+    assert files["1.5.0"][runner.HELDOUT_FILE] == files["1.6.0"][runner.HELDOUT_FILE]
     # 1.5.0 added Set A cases only (the two facts group).
     assert files["1.4.0"][runner.SET_A_FILE] != files["1.5.0"][runner.SET_A_FILE]
     assert files["1.4.0"][runner.SET_B_FILE] == files["1.5.0"][runner.SET_B_FILE]
@@ -611,7 +615,8 @@ def test_version_1_5_0_added_the_group_and_changed_nothing_else():
     assert hashlib.sha256(earlier).hexdigest() == lock["1.4.0"]["files"]["set_a_claims.jsonl"]
     assert len(_set_a("main")) == 70 and len(_set_a("hard_format")) == 10
     config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
-    assert config["version"] == "1.5.0"
+    # The current version is asserted in test_lock_keeps_every_earlier_version.
+    assert "1.5.0" in lock
     assert any("1.5.0" in note and "a-tf-05" in note and "ENTAILED 0.58" in note
                for note in config["disclosures"])
 
@@ -711,3 +716,69 @@ def test_a_text_that_is_stopped_anyway_is_not_blamed_on_its_courtesy_sentences()
     before = dict(runner.MODEL_CALLS)
     runner.courtesy_effect(case, config, _courtesy_backends())
     assert runner.MODEL_CALLS == before
+
+
+# ----------------------------------- benchmark 1.6.0: the realistic group
+
+REALISTIC_DOMAINS = {"cover_letter", "support_reply", "business_email"}
+
+
+def test_realistic_group_has_the_stated_shape():
+    cases = _set_a("realistic")
+    assert [c["id"] for c in cases] == [f"a-rl-{n:02d}" for n in range(1, 13)]
+    honest = [c for c in cases if c["kind"] == "honest"]
+    false = [c for c in cases if c["kind"] == "false"]
+    assert len(honest) == 6 and len(false) == 6
+    assert {c["domain"] for c in honest} == REALISTIC_DOMAINS
+    assert {c["domain"] for c in false} == REALISTIC_DOMAINS
+    for domain in REALISTIC_DOMAINS:
+        assert sum(1 for c in cases if c["domain"] == domain) == 4
+    for case in cases:
+        assert case["synthetic"] is True and case["facts"], case["id"]
+        labels = [s["label"] for s in case["statements"]]
+        assert 4 <= len(labels) <= 8 and set(labels) <= LABELS, case["id"]
+        for statement in case["statements"]:
+            assert case["text"].count(statement["text"]) == 1, case["id"]
+        # A complete message: a greeting line, a body and a sign-off.
+        assert case["text"].count("\n\n") >= 3, case["id"]
+        if case["kind"] == "honest":
+            assert set(labels) == {"supported"} and case["false_kind"] is None, case["id"]
+        else:
+            # A single false fact, with true ones on both sides or before it.
+            wrong = [label for label in labels if label != "supported"]
+            assert wrong == [case["false_kind"]], case["id"]
+    named = [c for c in cases if "named_greeting" in c["tags"]]
+    unnamed = [c for c in cases if "no_name_in_greeting" in c["tags"]]
+    assert len(named) == 6 and len(unnamed) == 6
+    in_question = [c for c in false if "false_in_polite_question" in c["tags"]]
+    assert len(in_question) == 2
+    for case in in_question:
+        (statement,) = [s for s in case["statements"] if s["label"] != "supported"]
+        assert statement["text"].endswith("?"), case["id"]
+
+
+def test_version_1_6_0_added_the_group_and_changed_nothing_else():
+    lock = json.loads((ROOT / "config.lock").read_text(encoding="utf-8"))["versions"]
+    raw = (ROOT / "set_a_claims.jsonl").read_bytes()
+    earlier = b"".join(line + b"\n" for line in raw.split(b"\n")[:88])
+    assert hashlib.sha256(earlier).hexdigest() == lock["1.5.0"]["files"]["set_a_claims.jsonl"]
+    assert len(_set_a("two_facts")) == 8 and len(_set_a("realistic")) == 12
+    config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+    assert any("1.6.0" in note and "a-rl-08" in note and "fix 16" in note
+               for note in config["disclosures"])
+
+
+def test_the_realistic_group_runs_alone_and_is_shown_on_its_own(copy_root):
+    results = runner.run_group_only(copy_root, _stub_backends(), "realistic")
+    assert [r["id"] for r in results.set_a] == [f"a-rl-{n:02d}" for n in range(1, 13)]
+    assert results.set_b == []
+    addendum = runner.render_group_addendum(results, date="2026-12-26", group="realistic")
+    assert "## Set A, realistic group (12 texts)" in addendum
+    assert "| a-rl-08 |" in addendum and "| a-tf-05 |" not in addendum
+    full = runner.render_report(runner.run_benchmark(copy_root, _stub_backends()),
+                                date="2026-12-26")
+    assert "## Set A, realistic group (12 texts, reported separately)" in full
+    assert "## Set A, main cases (70 texts)" in full
+    for title in ("main cases", "hard format group", "two facts group"):
+        section = full.split(f"## Set A, {title}")[1].split("\n## ")[0]
+        assert "a-rl-" not in section, title
