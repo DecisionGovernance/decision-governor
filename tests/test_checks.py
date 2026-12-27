@@ -831,3 +831,13 @@ def test_style_zero_vector_is_maximal_distance_and_config_reports():
     result = check.run("zero", {"style_refs": ["a", "b"]})
     assert result.score == 1.0  # zero-norm output: nothing in common
     assert check._config()["embedder"]["repo"] == "tests/fake-embedder"
+
+
+def test_nist_profile_labels_risk_tolerances_as_map_1_5():
+    # The released v0.1.0 file labelled this row GOVERN-4.1, which is a
+    # different subcategory. Corrected in 0.2.0; see docs/errata.md.
+    rows = {item.id: item for item in nist_ai_rmf_profile()}
+    assert "GOVERN-4.1" not in rows
+    row = rows["MAP-1.5"]
+    assert row.requirement == "Organizational risk tolerances are determined and documented."
+    assert row.capability == "cost_structures"

@@ -1,12 +1,24 @@
-"""The Clayton cascade — Step 4 of Card G-5 (protected).
+"""The Clayton cascade: a simultaneous violation test (Step 4 of Card G-5,
+protected).
 
-Interrogates the risk interface's declared INDEPENDENCE assumption. The
-engine prices the gate's aggregate tail assuming per-check failures are
-independent (or a comonotonic bound beyond the exact limit). Real checks
-are lower-tail dependent — they fail TOGETHER under distribution shift.
-This tool simulates that dependence with a Clayton copula (lower-tail
-dependence) and reports how much the independence assumption under-prices
-the tail.
+What it is: a test of how much worse the gate's tail is when several
+checks are violated together on the SAME output. The engine prices the
+gate's aggregate tail assuming per-check failures are independent (or a
+comonotonic bound beyond the exact limit). Real checks tend to fail
+together under distribution shift. This tool simulates that with a
+Clayton copula and reports how much the independence assumption
+under-prices the tail.
+
+What it is not: a model of failures spreading over time. Nothing here has
+a time axis, a sequence of decisions or one failure causing the next.
+"Cascade" is the tool's name; each simulated draw is one output and the
+set of checks it violates at once.
+
+Which tail: a check is violated in a draw when its uniform is BELOW its
+violation probability (`ui < p` in run()). The Clayton copula clusters in
+the lower tail, so small uniforms occur together, which is where the
+violations are. The copula is used as it is and is not rotated
+(tests/test_adversarial.py::test_cascade_violations_are_in_the_clustered_tail).
 
 Two discipline points:
   * The independence leg CALLS the policy's own pricing rather than

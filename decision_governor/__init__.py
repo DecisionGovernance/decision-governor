@@ -11,7 +11,7 @@ from decision_governor.core.policy import Policy, ThresholdPolicy
 from decision_governor.core.results import CheckRecord, GateResult, Verdict
 from decision_governor.core.types import Assessment, Check, CheckResult, Decision, Evidence
 
-__version__ = "0.2.0.dev0"
+__version__ = "0.2.0"
 __all__ = [
     "Assessment",
     "Check",
