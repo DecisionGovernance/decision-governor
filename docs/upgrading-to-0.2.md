@@ -99,6 +99,54 @@ Your check vouches for itself.
 9. **Report a confidence on a scale where 0.8 means what you intend.** One
    minimum applies to every check.
 
+## If you feed your own results to Governor
+
+Some callers use none of the shipped checks. They compute results
+elsewhere, wrap each in a small object with `name`, `deterministic` and
+`run()`, and give Governor a policy of their own. `tests/test_external_adapter.py`
+fixes what such a caller can rely on, with a table of 24 cases. The same
+table was run on the v0.1.0 tag on 2026-12-26. Thirteen cases give the same
+verdict and reasons in both versions. These eleven differ:
+
+| Case | 0.1.0 | 0.2.0 | Reason line added in 0.2.0 |
+|---|---|---|---|
+| A deterministic result marked `not_assessed`, beside a deterministic pass | ALLOW | SCALE (`not_assessed`) | `schema -> not_assessed: <your evidence>` |
+| A non-deterministic result marked `not_assessed`, beside a deterministic pass | ALLOW | SCALE (`not_assessed`) | `model -> not_assessed: <your evidence>` |
+| Only one deterministic result, marked `not_assessed` | ALLOW | SCALE (`ceiling`) | `rules -> not_assessed: <your evidence>` |
+| A result marked `not_assessed`, beside a failure | ABSTAIN | ABSTAIN | the failure's line as before, plus `schema -> not_assessed: <your evidence>` |
+| A deterministic result marked `partial`, beside a deterministic pass | ALLOW | SCALE (`not_assessed`) | `schema -> partial: <your evidence>` |
+| A non-deterministic result marked `partial`, beside a deterministic pass | ALLOW | SCALE (`not_assessed`) | `model -> partial: <your evidence>` |
+| One deterministic pass whose evidence is a tuple | ALLOW | SCALE (`ceiling`) | `rules -> not_assessed: n/a: check returned evidence of type tuple, not a list of strings; its evidence was not stored and the output counts as not assessed` |
+| A deterministic pass whose evidence is a tuple, beside another pass | ALLOW | SCALE (`not_assessed`) | the same line, for that check |
+| One deterministic pass at confidence 0.79 | ALLOW | SCALE (`low_confidence`) | `rules -> low_confidence: confidence 0.790 is below the minimum 0.800` |
+| A non-deterministic pass at confidence 0.79, beside a deterministic pass | ALLOW | SCALE (`low_confidence`) | `model -> low_confidence: confidence 0.790 is below the minimum 0.800` |
+| A result that is `partial` and at confidence 0.79, beside a pass | ALLOW | SCALE (`not_assessed`) | both lines: `schema -> partial: ...` and `schema -> low_confidence: ...` |
+
+In 0.1.0 the three assessment cases could not be expressed at all:
+`CheckResult` had no `assessment` field, so a wrapper had no way to say
+"this result is not a reading", and the gate returned ALLOW. What this
+means for your adapter:
+
+- **Pass evidence as a list of strings.** A tuple, or any other type, is
+  not stored, the result counts as `not_assessed`, and every gate holding
+  it returns SCALE at best. This is the change most likely to surprise an
+  adapter that worked on 0.1.0: `list(evidence)` fixes it.
+- **Set `assessment` on every result you did not fully compute.** It
+  defaults to `assessed`, so a result you pass without it vouches for
+  itself.
+- **Report confidence on a scale where 0.8 is your bar**, or set
+  `min_confidence` on your policy (an attribute from 0 to 1). A policy
+  that declares none is given 0.8. Exactly 0.8 passes; 0.79 does not.
+- **Mark a result `deterministic` only when it is.** ALLOW needs at least
+  one deterministic result that passed and was assessed. Passes from
+  models alone give SCALE, in both versions.
+- Unchanged in both versions: all passing with a deterministic pass is
+  ALLOW; any failure is ABSTAIN under a pass/fail policy, whatever is
+  beside it; non-deterministic passes alone are SCALE.
+- One thing to know: a SCALE decided only by the ceiling (no deterministic
+  result at all, nothing unassessed) carries no reason line. Read
+  `verdict.decided_by`.
+
 ## 5. What a custom policy must know
 
 - `judge` answers are converted to `Decision`. The strings "allow", "scale"

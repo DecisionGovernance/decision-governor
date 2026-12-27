@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.2.0] - 2026-12-26
+## [0.2.0] - 2026-12-27
 This release changes behaviour, and most changes make a verdict stricter.
 Read `docs/upgrading-to-0.2.md` before upgrading. Registry Amendments 3, 4, 5
 and 6 (docs/registry-amendment-3.md, docs/registry-amendment-4.md,
@@ -25,6 +25,7 @@ never released.
 - New documents: `docs/upgrading-to-0.2.md`, `docs/errata.md`, `docs/concepts.md`, `docs/audit-guide.md`, `docs/roadmap.md`, and issue templates.
 - A test that failed at random (it looked for a two-character string in a record that holds random identifiers) now looks in the text fields only.
 - `.claude/settings.json` is no longer tracked.
+- New contract test for callers that feed their own results to Governor through wrapper checks and a policy of their own (`tests/test_external_adapter.py`, a table of 24 cases). The table was also run on v0.1.0; the eleven differences are in `docs/upgrading-to-0.2.md`, "If you feed your own results to Governor".
 
 ### Changed (behaviour changes)
 - Unassessed is not passed. `CheckResult` gains `assessment` (assessed, partial, not_assessed, not_applicable; last and defaulted). ALLOW now needs at least one deterministic check marked assessed and no selected check marked partial or not_assessed; otherwise the least strict verdict is SCALE. `decided_by` gains `not_assessed`, recorded only when this rule turned an ALLOW into a SCALE.
