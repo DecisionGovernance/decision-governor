@@ -257,7 +257,7 @@ A fixed benchmark, [`benchmarks/v1`](benchmarks/v1/), run on v0.1.0 and on the c
 
 How to read this:
 
-- **The held-out file** was not run until the claims check was finished, and the AI assistant that wrote the fixes never opened it before that. It was run once on each version on 2026-12-26. It is now used and cannot serve as a held-out test again.
+- **The held-out file** was not run until the claims check was finished. Its labels were reviewed while the fixes were being planned, so it is not a fully independent test. It was run once on each version on 2026-12-26. It is now used and cannot serve as a held-out test again.
 - **The realistic group** (complete messages with greetings, sign-offs and courtesy lines) was seen before the last change to the claims check was designed. Its 0.2.0 numbers are not an unseen test.
 - **v0.1.0's honest ALLOWs are not all correct approvals.** The last row of each table says in how many of them every labelled statement was checked. Where v0.1.0 allowed a false text, the false statement had never been checked. That holds for every false text it allowed in all five groups: 8 of 8, 23 of 23, 4 of 4, 3 of 3 and 1 of 1, in the order of the tables.
 - **A false text at SCALE** was sent to a person. No check found the false statement.
@@ -269,7 +269,7 @@ The full report, with every case, is [`benchmarks/v1/report-2026-12-26-v0.1.0-vs
 
 ## Limits
 
-- **Synthetic data and small samples.** Every benchmark text is synthetic. The cases were written and labelled with an AI assistant. The author reviewed the held-out file, correcting one case before use, and a sample of the others. The groups hold 8 to 70 texts, so the intervals are wide: 0 of 11 false texts allowed is compatible with a true rate of up to 0.285.
+- **Synthetic data and small samples.** Every benchmark text is synthetic. The cases were written and labelled as part of this project, not by an independent party. The author reviewed the held-out file, correcting one case before use, and a sample of the others. The groups hold 8 to 70 texts, so the intervals are wide: 0 of 11 false texts allowed is compatible with a true rate of up to 0.285.
 - **The probabilities are not calibrated.** Nobody has measured that a reported 0.8 is right four times in five. There are no reported outcomes from use.
 - **The realistic group was seen before the last change was designed**, and the held-out file has no complete messages in it.
 - **Complete real messages usually go to a person.** A greeting with a name, a sign-off, a question, a request or a courtesy line the source does not confirm each make the verdict `SCALE`. On the realistic group all 6 honest messages returned `SCALE` and none returned `ALLOW`.

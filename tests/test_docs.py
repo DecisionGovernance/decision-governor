@@ -389,10 +389,13 @@ def test_the_errata_date_each_fault_and_keep_measurement_apart():
 
 def test_the_readme_says_how_the_cases_were_made_and_what_changed_after_the_held_out_run():
     readme = " ".join(_readme().split())
-    assert "written and labelled with an AI assistant" in readme
+    assert ("The cases were written and labelled as part of this project, "
+            "not by an independent party.") in readme
     assert "correcting one case before use, and a sample of the others" in readme
     assert "labelled by one person" not in readme
-    assert "never opened it before that" in readme
+    assert ("**The held-out file** was not run until the claims check was finished. "
+            "Its labels were reviewed while the fixes were being planned, "
+            "so it is not a fully independent test.") in readme
     for commit in ("928b185", "c4f4763", "0645aa4", "6d9d704", "768b484"):
         assert f"`{commit}`" in readme, commit
     assert "FastAPI integration" in readme and "FastAPI middleware" not in readme
