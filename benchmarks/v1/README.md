@@ -25,7 +25,11 @@ street addresses.
 - `heldout_v0.2.jsonl`: held-out cases for the v0.2 release only. Locked,
   never loaded by the runner, and not to be read or used while fixing
   anything. It was reviewed by a person and corrected once
-  before any use (version 1.2.0).
+  before any use (version 1.2.0). **It is now used:** it was run once, on
+  v0.1.0 and on the code after step 6, on 2026-12-26
+  (`report-2026-12-26-v0.1.0-vs-current-heldout.md`). It cannot serve as a
+  held-out test again; the next release needs a new one. The runner still
+  does not load it.
 - `config.json`: costs, alpha, cost map and disclosures.
 - `config.lock`: sha256 digests of the config and of all three case files,
   one entry per benchmark version.
