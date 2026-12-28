@@ -347,8 +347,13 @@ def test_redacted_costs_skip_economic_recompute(cvar_bundle, tmp_path):
     config = json.loads((bundle / "config.json").read_text(encoding="utf-8"))
     assert config["costs"] == {"err": None, "abstention": None}  # names stay
     result = verify(bundle)
-    assert result.passed, result.report
-    assert any("costs redacted" in note for note in result.notes)
+    # Was `assert result.passed`, with a note saying "composition verified".
+    # A redacted bundle's verdicts are not recomputed, so it is INCOMPLETE,
+    # never PASS (tests/test_verify_complete.py has the tampering cases).
+    assert result.status == "INCOMPLETE" and not result.passed, result.report
+    assert not result.problems and not result.mismatches
+    assert result.incomplete == {"costs redacted": 1}
+    assert "composition verified" not in result.report
 
 
 def test_schema_validation_flags_malformed_records():

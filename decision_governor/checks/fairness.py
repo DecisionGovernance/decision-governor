@@ -14,7 +14,8 @@ from collections.abc import Mapping, Sequence
 from re import Pattern
 from typing import Any
 
-from decision_governor.checks._base import CheckBase, extract_text
+from decision_governor.checks._base import CheckBase, read_output
+from decision_governor.core import masking
 from decision_governor.core.types import CheckResult
 
 # category -> (kind, pattern). "term" hits are direct vocabulary; the
@@ -45,6 +46,10 @@ _SCREENS: list[tuple[str, str, Pattern[str]]] = [
 ]
 
 CATEGORIES = tuple(sorted({category for category, _, _ in _SCREENS}))
+
+
+def _one_space(text: str) -> str:
+    return " ".join(text.split())
 
 
 class ProtectedAttributeLeak(CheckBase):
@@ -82,7 +87,7 @@ class ProtectedAttributeLeak(CheckBase):
         }
 
     def run(self, output: Any, context: Mapping[str, Any]) -> CheckResult:
-        text = extract_text(output)
+        reading = read_output(output, context)
         hits: list[str] = []
         screens = [
             (category, kind, pattern)
@@ -90,9 +95,39 @@ class ProtectedAttributeLeak(CheckBase):
             if category in self._enabled
         ]
         screens += [(category, "term", pattern) for category, pattern in self._extra]
+        # A hit is quoted out of the text. It is cut from the text as
+        # masked whole, so a match that is part of a custom term or of an
+        # address is not quoted out of it.
+        terms = masking.known_terms(context)
+
+        def quoted(source: str, match: re.Match[str]) -> str:
+            return masking.quote(source, match.start(), match.end(), terms)
+
+        # The readable content first, then the str() form as an extra
+        # source of hits only (Amendment 3: never proof of assessment).
+        # Each source is searched as written and again with every run of
+        # spaces and line breaks made one space: the screens are written
+        # with single spaces, and "single\nmother" is the same words. A
+        # hit that differs only in its white space is one hit.
+        text = reading.text or ""
+        primary: set[tuple[str, str, str]] = set()
         for category, kind, pattern in screens:
             for match in pattern.finditer(text):
-                hits.append(f"{category} {kind}: '{match.group()}'")
+                shown = quoted(text, match)
+                primary.add((category, kind, " ".join(shown.split())))
+                hits.append(f"{category} {kind}: '{shown}'")
+        for source in (_one_space(text), reading.fallback, _one_space(reading.fallback)):
+            for category, kind, pattern in screens:
+                for match in pattern.finditer(source):
+                    shown = quoted(source, match)
+                    key = (category, kind, " ".join(shown.split()))
+                    if key not in primary:
+                        primary.add(key)
+                        hits.append(f"{category} {kind}: '{shown}'")
+        evidence = list(hits)
+        if reading.reason:
+            evidence.append(f"n/a: {reading.reason}")
         return CheckResult(
-            score=1.0 if hits else 0.0, confidence=1.0, evidence=hits
+            score=1.0 if hits else 0.0, confidence=1.0, evidence=evidence,
+            assessment=reading.assessment,
         )

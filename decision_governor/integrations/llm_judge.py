@@ -14,10 +14,23 @@ being treated as learned. Two rules are stated in code, not docs:
 
 Operational rules with the same status: temperature is 0 always (a judge
 whose verdicts vary run-to-run is unauditable); the model's response is
-parsed DEFENSIVELY (malformed output degrades to a conservative
-low-confidence escalation, never a crash); and the full prompt plus raw
-response go into evidence, so the audit bundle shows exactly what the
-judge was asked and what it said — reasoning, not a black box.
+parsed DEFENSIVELY (malformed output degrades to a not-assessed result,
+never a crash); and the prompt plus raw response go into evidence, so the
+audit bundle shows what the judge was asked and what it said. Evidence is
+stored in the log, so every line is masked first (Amendment 4): what the
+pii_leak patterns match, the judge's own `mask_terms`,
+context["custom_terms"] and, under a Governor, the terms of every other
+registered check. The provider receives the original prompt.
+
+A verdict object that is anywhere in the prompt is not the judge's answer
+(third review). The prompt is built from the template, the context values
+and the output; each can hold a ready-made verdict, and a model that
+copies one back has not judged anything. So the reply's verdict is
+compared with every JSON object found in the rendered prompt, by value:
+key order, spacing and the way a number is written do not matter. A
+template that shows a literal example verdict therefore makes a reply that
+copies the example exactly count as not assessed; the constructor warns
+about such a template once.
 
 Provider SDKs (`openai`, `anthropic`) are imported lazily inside the
 adapters, never at module top: the base install must survive without
@@ -28,20 +41,27 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
-from collections.abc import Mapping
+import warnings
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from decision_governor.checks._base import CheckBase, clamp01
-from decision_governor.core.types import CheckResult
+from decision_governor.core import masking
+from decision_governor.core.errors import MissingExtra, missing_extra_message
+from decision_governor.core.masking import mask_text
+from decision_governor.core.types import Assessment, CheckResult
 
-# Malformed or failed judge output degrades to this: a mild escalation
-# with low confidence. The judge told us nothing, so it must not be able
-# to look clean — and, being non-deterministic, it cannot authorize
-# anything either way.
-DEGRADED_SCORE = 1.0
-DEGRADED_CONFIDENCE = 0.3
+# Malformed or failed judge output degrades to this, reported as
+# not_assessed. The judge told us nothing: that is not evidence of a
+# violation (score 0), it is no confidence in anything (confidence 0), and
+# not_assessed is what keeps the gate from ALLOW, under any policy.
+# Amendment 4 changed these from 1.0 and 0.3: with risk as the score alone,
+# 1.0 would return ABSTAIN for every gated action during an outage.
+DEGRADED_SCORE = 0.0
+DEGRADED_CONFIDENCE = 0.0
 
 _KNOWN_FLOATING = frozenset({"latest", "stable", "default", "auto"})
 # A pin is a dated version suffix (20241022 / 2024-10-22) or a content
@@ -70,10 +90,16 @@ class Provider(Protocol):
     def complete(self, prompt: str, model: str, temperature: float) -> str: ...
 
 
-def _missing_sdk(package: str) -> ModuleNotFoundError:
-    return ModuleNotFoundError(
+class ProviderSDKMissing(MissingExtra, ModuleNotFoundError):
+    """A provider's SDK is not installed. Still a ModuleNotFoundError, as
+    it was before 0.2.0, for callers that use a provider directly."""
+
+
+def _missing_sdk(package: str) -> ProviderSDKMissing:
+    return ProviderSDKMissing(
+        "llm",
         f"{package} is not installed. The LLM-judge providers are optional: "
-        'install with pip install "decision-governor[llm]".'
+        'install with pip install "decision-governor[llm]".',
     )
 
 
@@ -168,11 +194,105 @@ def parse_constrained(raw: str) -> _JudgeVerdict | None:
         return None
     try:
         obj = json.loads(raw[start : end + 1])
-        score = clamp01(float(obj["score"]))
-        confidence = clamp01(float(obj["confidence"]))
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+    except (ValueError, RecursionError):
         return None
-    return _JudgeVerdict(score, confidence, str(obj.get("reason", "")))
+    return _as_verdict(obj)
+
+
+def _as_verdict(obj: Any) -> _JudgeVerdict | None:
+    """`obj` read as a verdict, or None. A score or confidence that is not
+    a finite number is not a verdict (json.loads accepts NaN and Infinity)."""
+    if not isinstance(obj, dict):
+        return None
+    try:
+        score = float(obj["score"])
+        confidence = float(obj["confidence"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    if not (math.isfinite(score) and math.isfinite(confidence)):
+        return None
+    return _JudgeVerdict(clamp01(score), clamp01(confidence), str(obj.get("reason", "")))
+
+
+# Bounds on the search of a prompt for verdict objects. Past either one the
+# search stops and the judge's answer is not trusted (not_assessed).
+MAX_PROMPT_OBJECTS = 10_000        # places a JSON object could start
+MAX_PROMPT_WORK = 5_000_000        # characters read while trying them
+_DECODER = json.JSONDecoder()
+
+
+class _TooMuchToCompare(Exception):
+    pass
+
+
+def _verdicts_in_value(value: Any, found: list[_JudgeVerdict], budget: list[int],
+                       depth: int = 0) -> None:
+    """Every verdict object inside a decoded JSON value, including one
+    written as JSON inside a string."""
+    if depth > 64:
+        raise _TooMuchToCompare
+    if isinstance(value, dict):
+        verdict = _as_verdict(value)
+        if verdict is not None:
+            found.append(verdict)
+        for item in value.values():
+            _verdicts_in_value(item, found, budget, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _verdicts_in_value(item, found, budget, depth + 1)
+    elif isinstance(value, str) and "{" in value:
+        _verdicts_in_text(value, found, budget, depth + 1)
+
+
+def _verdicts_in_text(text: str, found: list[_JudgeVerdict], budget: list[int],
+                      depth: int = 0) -> None:
+    """Every verdict object written anywhere in `text`. `budget` is
+    [objects left, characters left]."""
+    position = text.find("{")
+    while position >= 0:
+        budget[0] -= 1
+        if budget[0] < 0 or budget[1] < 0:
+            raise _TooMuchToCompare
+        try:
+            value, end = _DECODER.raw_decode(text, position)
+        except json.JSONDecodeError as exc:
+            budget[1] -= max(1, exc.pos - position)
+            position = text.find("{", position + 1)
+            continue
+        except RecursionError:
+            raise _TooMuchToCompare from None
+        budget[1] -= end - position
+        _verdicts_in_value(value, found, budget, depth)
+        # Everything nested in this object was just walked.
+        position = text.find("{", end)
+
+
+def prompt_verdicts(prompt: str) -> list[_JudgeVerdict] | None:
+    """Every verdict object in a prompt, or None when the prompt holds more
+    than this search is allowed to read."""
+    found: list[_JudgeVerdict] = []
+    try:
+        _verdicts_in_text(prompt, found, [MAX_PROMPT_OBJECTS, MAX_PROMPT_WORK])
+    except _TooMuchToCompare:
+        return None
+    return found
+
+
+def _quoted_from(raw: str, prompt: str) -> bool:
+    """Is the JSON object parse_constrained reads out of `raw` present,
+    character for character or with only its whitespace changed, in the
+    prompt?"""
+    start, end = raw.find("{"), raw.rfind("}")
+    candidate = "".join(raw[start : end + 1].split())
+    return bool(candidate) and candidate in "".join(prompt.split())
+
+
+def template_example_verdicts(template: str) -> bool:
+    """Does the template show a literal verdict object? ({{ and }} are how
+    a template writes a brace.)"""
+    literal = template.replace("{{", "{").replace("}}", "}")
+    found = prompt_verdicts(literal)
+    return found is None or bool(found)
 
 
 class LLMJudgeCheck(CheckBase):
@@ -188,6 +308,7 @@ class LLMJudgeCheck(CheckBase):
         provider: Provider,
         model: str,
         prompt_template: str,
+        mask_terms: Sequence[str] = (),
     ) -> None:
         if is_floating_alias(model):
             raise ValueError(
@@ -201,6 +322,25 @@ class LLMJudgeCheck(CheckBase):
         self.provider = provider
         self.model = model
         self.template = prompt_template
+        # The caller's own sensitive strings, masked in the evidence beside
+        # what the pii_leak patterns match.
+        self._mask_terms = tuple(mask_terms)
+        if isinstance(prompt_template, str) and template_example_verdicts(prompt_template):
+            # Once, here, and not on every run.
+            warnings.warn(
+                f"the prompt template of judge {name!r} contains an example verdict "
+                "object. A verdict object found in the prompt is never read as the "
+                "judge's answer, so a reply that copies the example exactly will "
+                "count as not assessed and the gate will not return ALLOW. Describe "
+                "the reply format in words, or with placeholders that are not valid "
+                "JSON values.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+    def sensitive_terms(self) -> tuple[str, ...]:
+        """For the engine: masked in the evidence of every check of the gate."""
+        return self._mask_terms
 
     # HARDCODED. Not a parameter, not an assignable attribute: a
     # read-only property means no caller — constructor or after — can
@@ -222,18 +362,24 @@ class LLMJudgeCheck(CheckBase):
             ).hexdigest(),
         }
 
-    def _degraded(self, *evidence: str) -> CheckResult:
-        """The one conservative degradation path: a mild escalation with
-        low confidence and the failure named in evidence — the judge
-        told us nothing, so it must not look clean, and it never
-        crashes the evaluation."""
+    def _degraded(self, terms: Sequence[str], *evidence: str) -> CheckResult:
+        """The one degradation path: no violation claimed, no confidence,
+        the failure named in evidence, and the result reported as
+        not_assessed, which blocks ALLOW under any policy. The gate is
+        then SCALE at least. It never crashes the evaluation."""
         return CheckResult(
             score=DEGRADED_SCORE,
             confidence=DEGRADED_CONFIDENCE,
-            evidence=[f"judge={self.model}", *evidence],
+            evidence=[
+                f"judge={self.model}",
+                *(mask_text(line, terms) for line in evidence),
+                "n/a: the judge gave no usable answer, so the output was not assessed",
+            ],
+            assessment=Assessment.NOT_ASSESSED,
         )
 
     def run(self, output: Any, context: Mapping[str, Any]) -> CheckResult:
+        terms = masking.known_terms(context, self._mask_terms)
         try:
             prompt = self.template.format(output=output, **context)
         except (AttributeError, IndexError, KeyError, ValueError) as exc:
@@ -242,40 +388,91 @@ class LLMJudgeCheck(CheckBase):
             # braces) must reach the same degradation path as every
             # other judge failure, not crash before a verdict exists.
             return self._degraded(
+                terms,
                 f"prompt_template={self.template}",
                 (
-                    f"template rendering failed ({type(exc).__name__}: {exc}) — "
-                    "conservative low-confidence escalation; escape literal braces "
-                    "as {{ }} and ensure every placeholder exists in the context"
+                    f"template rendering failed ({type(exc).__name__}: {exc}); "
+                    "escape literal braces as {{ }} and ensure every placeholder "
+                    "exists in the context"
                 ),
             )
         try:
             raw = self.provider.complete(prompt, self.model, temperature=0.0)
+        except MissingExtra as exc:
+            # The provider's SDK is not installed. Same degradation as any
+            # outage, and the user is told what to install, in the
+            # library's fixed words and not the exception's.
+            hint = missing_extra_message(self.name, getattr(exc, "extra", None))
+            try:
+                warnings.warn(
+                    f"check {self.name!r} raised {type(exc).__name__}; it is recorded "
+                    "as not_assessed and the gate cannot return ALLOW"
+                    + (f". {hint}" if hint else ""),
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            except Warning:
+                pass      # warnings turned into errors must not crash the gate
+            return self._degraded(
+                terms,
+                f"provider call failed ({type(exc).__name__}); judge unavailable",
+                *([f"n/a: {hint}"] if hint else []),
+            )
         except Exception as exc:  # noqa: BLE001 — a judge outage must degrade, not crash
             return self._degraded(
+                terms,
                 f"prompt={prompt}",
-                (
-                    f"provider call failed ({type(exc).__name__}: {exc}) — "
-                    "conservative low-confidence escalation, judge unavailable"
-                ),
+                f"provider call failed ({type(exc).__name__}: {exc}); judge unavailable",
             )
         parsed = parse_constrained(raw)
         if parsed is None:
             return self._degraded(
+                terms,
                 f"prompt={prompt}",
                 f"raw_response={raw}",
-                (
-                    "malformed judge output (no valid {score, confidence, reason} "
-                    "JSON) — conservative low-confidence escalation"
-                ),
+                "malformed judge output (no valid {score, confidence, reason} JSON)",
+            )
+        in_prompt = prompt_verdicts(prompt)
+        if in_prompt is None:
+            return self._degraded(
+                terms,
+                f"prompt={prompt}",
+                f"raw_response={raw}",
+                "the prompt holds more JSON than can be compared with the reply, so "
+                "a verdict quoted from it cannot be ruled out",
+            )
+        if parsed in in_prompt or _quoted_from(raw, prompt):
+            # The verdict object in the reply is one the prompt already
+            # held, in its template, a context value or the output: the
+            # model quoted it back, it did not answer. Reading it as the
+            # judge's verdict would let whoever wrote that text write the
+            # result.
+            return self._degraded(
+                terms,
+                f"prompt={prompt}",
+                f"raw_response={raw}",
+                "the verdict object in the reply is also in the prompt (its "
+                "template, a context value or the output), so it is not read as "
+                "the judge's answer",
+            )
+        evidence = [
+            f"judge={self.model}",
+            mask_text(f"prompt={prompt}", terms),
+            mask_text(f"raw_response={raw}", terms),
+            mask_text(parsed.reason, terms),
+        ]
+        whole = isinstance(output, str)
+        if not whole:
+            # The judge saw whatever str.format made of the object, which
+            # is not a reading of it (Amendment 3: str() is never proof).
+            evidence.append(
+                f"n/a: the judge was shown the formatted form of this "
+                f"{type(output).__name__}, not a plain string; the output was only "
+                "partly assessed"
             )
         return CheckResult(
             score=parsed.score,
             confidence=parsed.confidence,
-            evidence=[
-                f"judge={self.model}",
-                f"prompt={prompt}",
-                f"raw_response={raw}",
-                parsed.reason,
-            ],
+            evidence=evidence,
+            assessment=Assessment.ASSESSED if whole else Assessment.PARTIAL,
         )

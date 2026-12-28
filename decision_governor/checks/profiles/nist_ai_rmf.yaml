@@ -12,14 +12,18 @@
   requirement: Ongoing monitoring with defined organizational roles
   check_type: attested
 
-- id: GOVERN-4.1
-  requirement: Organizational risk tolerances are defined and expressed
-  check_type: automated
-  capability: cost_structures
-
 - id: MAP-1.1
   requirement: Intended purposes and context of use are understood
   check_type: attested
+
+# Until 0.2.0 this row was labelled GOVERN-4.1, which is a different
+# subcategory (policies and practices that foster a safety-first mindset).
+# Risk tolerances are MAP 1.5. The wording was checked against
+# airc.nist.gov on 2026-12-26. See docs/errata.md.
+- id: MAP-1.5
+  requirement: Organizational risk tolerances are determined and documented.
+  check_type: automated
+  capability: cost_structures
 
 - id: MAP-5.1
   requirement: Likelihood and magnitude of impacts are characterized

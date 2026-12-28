@@ -341,3 +341,50 @@ def test_full_toolkit_runs_against_the_example_gate(tmp_path):
     # All reports serialize canonically.
     for report in reports.values():
         assert report.to_json()
+
+
+# --------------------- cascade: violations are in the copula's clustered tail
+
+
+def test_cascade_violations_are_in_the_clustered_tail(monkeypatch):
+    """The Clayton copula clusters small uniforms. The tool must therefore
+    count a violation when a uniform is SMALL (below the violation
+    probability), or the dependence it simulates would sit in the tail
+    where nothing fails."""
+    import random
+
+    # 1. The sampler: both uniforms small happens far more often than
+    #    independence gives, and both large does not.
+    rng = random.Random(7)
+    p, n = 0.05, 40_000
+    draws = [cascade.clayton_sample(2, 2.0, rng) for _ in range(n)]
+    both_low = sum(1 for a, b in draws if a < p and b < p) / n
+    both_high = sum(1 for a, b in draws if a > 1 - p and b > 1 - p) / n
+    independent = p * p
+    assert both_low > 10 * independent          # clustered: about 0.036 against 0.0025
+    assert both_high < 4 * independent          # the upper tail: about 0.007
+    assert both_low > 4 * both_high             # the clustering is in the lower tail
+    # Each margin is still uniform: about p of the draws are below p.
+    assert abs(sum(1 for a, _ in draws if a < p) / n - p) < 0.01
+
+    # 2. The tool: a violation is a uniform below the probability. With one
+    #    small and one large uniform, only the first check's cost is lost.
+    policy = CVaRPolicy(
+        alpha=0.05, costs=CostStructure(err=100.0, abstention=3.0), default_cost="err"
+    )
+    monkeypatch.setattr(cascade, "clayton_sample", lambda k, theta, rng: [0.01, 0.99])
+    report = cascade.run(policy, [(0.5, 7.0), (0.5, 100.0)], seed=1, n_sims=1)
+    assert report.metrics["dependence_cvar"] == 7.0
+    monkeypatch.setattr(cascade, "clayton_sample", lambda k, theta, rng: [0.99, 0.01])
+    report = cascade.run(policy, [(0.5, 7.0), (0.5, 100.0)], seed=1, n_sims=1)
+    assert report.metrics["dependence_cvar"] == 100.0
+
+    # 3. Together: under the real sampler, both checks violated at once is
+    #    far more frequent than independence predicts.
+    monkeypatch.undo()
+    rng = random.Random(11)
+    joint = sum(
+        1 for _ in range(n)
+        if all(u < p for u in cascade.clayton_sample(2, 2.0, rng))
+    ) / n
+    assert joint > 10 * independent

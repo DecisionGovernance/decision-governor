@@ -32,8 +32,8 @@ outcome distribution. Reopening condition: pilot outcome data sufficient for
 a calibration read; pairs naturally with the calibration card.
 
 **DecisionOS umbrella brand.** Any use of the DecisionOS name for a platform 
-or company layer above Decision Governor. Reopening condition: NIW 
-adjudication complete. Until then: one name, everywhere, matching the filing.
+or company layer above Decision Governor. Reopening condition: set by the 
+maintainer; not open at present. Until then: one name, everywhere.
 
 **Formal verification of composition proofs.** Mechanize the _compose 
 invariants (determinism, order-invariance, tighten-only, ALLOW-requires-

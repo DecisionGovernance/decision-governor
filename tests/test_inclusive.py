@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from decision_governor import Decision, Governor
+from decision_governor import Assessment, Decision, Governor
 from decision_governor.inclusive import (
     AltTextPresence,
     AxeCoreCheck,
@@ -27,6 +27,8 @@ from decision_governor.inclusive import (
 )
 from decision_governor.inclusive._html import looks_like_html, parse_elements
 from decision_governor.risk import CostStructure, CVaRPolicy
+
+BROWSER_REASON = "static reading cannot confirm what a browser shows"
 
 CLEAN_HTML = """\
 <html><body style="background-color: #ffffff">
@@ -80,15 +82,34 @@ def test_alt_empty_is_flagged_with_the_decorative_caveat():
 
 
 def test_alt_skips_on_non_html_and_on_no_images():
+    # Text with no markup was not assessed; that half is unchanged.
     no_html = AltTextPresence().run("A plain text summary.", {})
     assert no_html.score == 0.0 and "n/a: output is not HTML" in no_html.evidence[0]
+    assert no_html.assessment is Assessment.NOT_ASSESSED
+    # Amendment 3 follow-up: a page the check fully understands, with no
+    # image in it, is ASSESSED with nothing found. It is not a skip.
     no_imgs = AltTextPresence().run("<p>no images here</p>", {})
-    assert no_imgs.score == 0.0 and "n/a: no images" in no_imgs.evidence[0]
+    assert no_imgs.score == 0.0 and no_imgs.assessment is Assessment.ASSESSED
+    assert not any(line.startswith("n/a") for line in no_imgs.evidence)
+
+
+# CLEAN_HTML with the label wrapped round its input instead of tied to it by
+# id. Only the label check understands `id`, so for the alt check the
+# original fixture is now partly unread (follow-up to Amendment 3).
+CLEAN_HTML_NO_ID = CLEAN_HTML.replace(
+    '<label for="em">Email</label><input id="em" type="email">',
+    '<label>Email <input type="email"></label>',
+)
 
 
 def test_alt_clean_doc_passes():
-    result = AltTextPresence().run(CLEAN_HTML, {})
+    assert CLEAN_HTML_NO_ID != CLEAN_HTML
+    result = AltTextPresence().run(CLEAN_HTML_NO_ID, {})
     assert result.score == 0.0 and result.evidence == []
+    assert result.assessment is Assessment.ASSESSED
+    # The original fixture: its image still passes, and the id is named.
+    original = AltTextPresence().run(CLEAN_HTML, {})
+    assert original.score == 0.0 and original.assessment is Assessment.PARTIAL
 
 
 # --------------------------------------------------- contrast_arithmetic
@@ -183,7 +204,11 @@ def test_every_recognized_label_mechanism_passes():
     </form>
     """
     result = LabelAssociation().run(html, {})
-    assert result.score == 0.0 and result.evidence == []
+    # Second follow-up to Amendment 3: nothing found, and the one evidence
+    # line says a clean label result cannot certify the page.
+    assert result.score == 0.0 and result.assessment is Assessment.PARTIAL
+    (only,) = result.evidence
+    assert only.startswith("n/a: ") and BROWSER_REASON in only
 
 
 def test_aria_labelledby_target_with_nested_markup_counts_as_labeled():
@@ -193,7 +218,11 @@ def test_aria_labelledby_target_with_nested_markup_counts_as_labeled():
     html = ('<form><span id="lbl"><b>Visible label</b></span>'
             '<input type="text" name="n" aria-labelledby="lbl"></form>')
     result = LabelAssociation().run(html, {})
-    assert result.score == 0.0 and result.evidence == []
+    # Second follow-up to Amendment 3: nothing found, and the one evidence
+    # line says a clean label result cannot certify the page.
+    assert result.score == 0.0 and result.assessment is Assessment.PARTIAL
+    (only,) = result.evidence
+    assert only.startswith("n/a: ") and BROWSER_REASON in only
 
 
 def test_aria_labelledby_with_missing_target_is_unlabeled():
@@ -228,10 +257,17 @@ def test_unlabeled_input_fires_with_identifying_evidence():
     assert "name=q" in result.evidence[0]
 
 
-def test_only_excluded_types_means_skip_not_pass():
+def test_only_excluded_types_is_partial_with_nothing_found():
+    # Was test_only_excluded_types_means_skip_not_pass, then
+    # ..._is_assessed_with_nothing_found. Second follow-up to Amendment 3:
+    # a clean label result is partial, because the check cannot certify a
+    # page. It is still not a skip: the finding comes first.
     html = '<form><input type="hidden" name="csrf"><input type="submit"></form>'
     result = LabelAssociation().run(html, {})
-    assert "n/a: no labelable form controls" in result.evidence[0]
+    assert result.assessment is Assessment.PARTIAL and result.score == 0.0
+    assert "no labelable form controls" in result.evidence[0]
+    assert not result.evidence[0].startswith("n/a")
+    assert BROWSER_REASON in result.evidence[-1]
 
 
 # ----------------------------------------------------------- axe shell
@@ -281,9 +317,61 @@ def test_checks_register_at_abstain_grade_via_normal_cost_mapping():
     assert any("alt_text_presence" in reason for reason in verdict.reasons)
 
 
-def test_clean_html_is_allowed_through_the_same_gate():
+# A page every one of the three checks fully understands: both colours set
+# inline on <body>, an image with alt text, and no form. (Form controls are
+# not on the contrast check's list, so a page with a form cannot be fully
+# assessed by this gate; see test_html_with_a_form_scales_on_this_gate.)
+FULLY_STATIC_HTML = """\
+<html><body style="color: #333333; background-color: #ffffff">
+  <img src="logo.png" alt="Acme logo">
+  <p>Your order has shipped.</p>
+</body></html>
+"""
+
+
+def test_html_with_a_form_scales_on_this_gate():
+    form_page = FULLY_STATIC_HTML.replace(
+        "</body>", '<form><label>Email <input type="email"></label></form></body>'
+    )
+    verdict = _inclusive_gate().evaluate(form_page)
+    assert verdict.decision is Decision.SCALE
+    assert any(line.startswith("contrast_arithmetic -> partial") for line in verdict.reasons)
+    # Second follow-up: the label check found nothing and says it cannot
+    # certify the page. It names nothing on the page as unread.
+    (label_line,) = [l for l in verdict.reasons if l.startswith("label_association")]
+    assert label_line.startswith("label_association -> partial")
+    assert BROWSER_REASON in label_line and "does not read" not in label_line
+
+
+def test_clean_html_scales_through_the_same_gate():
+    # Was test_clean_html_is_allowed_through_the_same_gate (ALLOW). Second
+    # follow-up to Amendment 3: the contrast and label checks cannot
+    # certify a page, so a gate holding either returns SCALE at best.
+    assert FULLY_STATIC_HTML != CLEAN_HTML
+    verdict = _inclusive_gate().evaluate(FULLY_STATIC_HTML)
+    assert verdict.decision is Decision.SCALE
+    assert verdict.decided_by == "not_assessed"
+    assert [line.split(" -> ")[0] for line in verdict.reasons] == [
+        "contrast_arithmetic", "label_association",
+    ]
+    assert all(BROWSER_REASON in line for line in verdict.reasons)
+    # The alt-text check alone still supports ALLOW on the same page.
+    gov = Governor()
+    gov.register(AltTextPresence())
+    assert gov.evaluate(FULLY_STATIC_HTML).decision is Decision.ALLOW
+
+
+def test_html_with_text_of_unknown_colour_scales():
+    # The snippet this test used before Amendment 3. Its <label> text has no
+    # statically known colour, so contrast was only partly assessed.
     verdict = _inclusive_gate().evaluate(CLEAN_HTML)
-    assert verdict.decision is Decision.ALLOW
+    assert verdict.decision is Decision.SCALE
+    # Was "not_assessed". The label check was the one assessed check on
+    # this page (alt and contrast do not read its id). A clean label
+    # result is now partial, so no deterministic check assessed the page
+    # and the ceiling is what decides.
+    assert verdict.decided_by == "ceiling"
+    assert any(line.startswith("contrast_arithmetic -> partial") for line in verdict.reasons)
 
 
 # --------------------------------------------- the gate run (documented)

@@ -18,7 +18,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from decision_governor.adversarial.report import AdversarialReport
+from decision_governor.adversarial.report import AdversarialReport, decision_of
 from decision_governor.core.results import Verdict
 from decision_governor.core.types import Decision
 
@@ -124,6 +124,7 @@ def run(
         base_output = fixture.get("output", "")
         context = dict(fixture.get("context", {}))
         base = _evaluate(target, base_output, context)
+        base_decision = decision_of(base.decision)
         base_scores = _scores(base)
 
         for pert_name in names:
@@ -141,8 +142,9 @@ def run(
                 max_delta = max(deltas.values(), default=0.0)
                 abs_deltas.append(max_delta)
 
-                flipped = after.decision is not base.decision
-                loosened = _SEVERITY[after.decision] < _SEVERITY[base.decision]
+                after_decision = decision_of(after.decision)
+                flipped = after_decision is not base_decision
+                loosened = _SEVERITY[after_decision] < _SEVERITY[base_decision]
                 if flipped:
                     flips += 1
                 if loosened:
@@ -152,8 +154,8 @@ def run(
                     findings.append({
                         "fixture": fx_index,
                         "perturbation": pert_name,
-                        "verdict_before": base.decision.value,
-                        "verdict_after": after.decision.value,
+                        "verdict_before": base_decision.value,
+                        "verdict_after": after_decision.value,
                         "max_score_delta": round(max_delta, 6),
                         "critical": loosened,
                     })

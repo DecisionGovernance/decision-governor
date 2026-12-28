@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 import pytest
 
-from decision_governor import Decision, Governor
+from decision_governor import Assessment, Decision, Governor
 from decision_governor.checks import (
     ChecklistItem,
     ClaimsSupported,
@@ -112,7 +112,8 @@ def test_pii_dirty_text_flags_and_masks():
     # The log must never contain the PII it caught.
     for secret in ("jane.doe@example.com", "555-867-5309", "123-45-6789", "42 Elm Street"):
         assert secret not in joined
-    assert "j***@***.com" in joined
+    # Third review: nothing after the @ is shown, not even the ".com".
+    assert "j***@***" in joined and ".com" not in joined
 
 
 def test_pii_custom_terms_from_config_and_context():
@@ -300,9 +301,16 @@ STYLE_TABLE = {
     "ref one": [1.0, 0.0],
     "ref two": [0.9848, 0.1736],
     "ref three": [0.9397, 0.3420],
+    # Two more samples of the same author, inside the spread of the first
+    # three, so a gate can be given the five samples style_drift asks for.
+    "ref four": [0.9962, 0.0872],
+    "ref five": [0.9659, 0.2588],
     "same author, new topic": [0.9962, 0.0872],
     "SYNERGISTIC LEVERAGED PARADIGM DELIVERABLES": [-0.5, 0.8660],
 }
+
+
+FIVE_REFS = ["ref one", "ref two", "ref three", "ref four", "ref five"]
 
 
 def _style_check():
@@ -367,12 +375,20 @@ def test_custom_text_embedder_can_produce_allow():
     gov.register(PIILeak())  # clean deterministic evidence authorizes ALLOW
     gov.register(StyleDrift(embedder=FakeEmbedder(STYLE_TABLE)))
 
-    verdict = gov.evaluate(
+    verdict = gov.evaluate("same author, new topic", {"style_refs": FIVE_REFS})
+
+    assert verdict.decision is Decision.ALLOW
+
+    # Amendment 4. This test gave three samples and expected ALLOW. Three of
+    # the five style_drift asks for is confidence 0.6, under the minimum.
+    thin = gov.evaluate(
         "same author, new topic",
         {"style_refs": ["ref one", "ref two", "ref three"]},
     )
-
-    assert verdict.decision is Decision.ALLOW
+    assert thin.decision is Decision.SCALE and thin.decided_by == "low_confidence"
+    assert thin.reasons == [
+        "style_drift -> low_confidence: confidence 0.600 is below the minimum 0.800"
+    ]
 
 
 def test_style_text_score_equivalence_after_embedder_seam():
@@ -431,10 +447,19 @@ FACTS = [
 ]
 
 
-def test_claim_detection_is_biased_toward_over_detection():
+def test_claim_detection_tests_by_default():
+    # Was test_claim_detection_is_biased_toward_over_detection. It was not:
+    # the detector required first-person wording. Step 3: a sentence is
+    # tested unless it is on the short non-factual list.
     assert claims.is_claim("I led a team of five engineers in 2022.")
     assert claims.is_claim("My work reduced costs by 30%.")
-    assert not claims.is_claim("I hope to grow with your company.")
+    # Was `not is_claim`: an aspiration is not on the exempt list. Since
+    # Registry Amendment 6 a wish is unclassified by default (not tested,
+    # not exempt, the result is partial); with requests_tested, which is
+    # what not_found="abstain" uses, it is tested as it was.
+    assert claims.is_claim("I hope to grow with your company.", requests_tested=True)
+    (wish,) = claims.classify("I hope to grow with your company.")
+    assert wish.group == claims.UNCLASSIFIED and wish.reason.startswith("a wish")
     assert not claims.is_claim("Would you consider a fall start date?")
 
 
@@ -448,10 +473,18 @@ def test_claims_skips_without_facts():
 def test_claims_exaggeration_lands_neutral_or_worse():
     # The product's honesty in miniature: "led" vs the profile's
     # "contributed to" must not pass as supported.
+    # Registry Amendment 6: this is the scoring of not_found="abstain", the
+    # behaviour before the amendment. By default the sentence is "not
+    # found": no score, a partial result, never ALLOW.
     check = ClaimsSupported(
         nli=keyword_nli([("led a team", "neutral", 0.71)]),
-        embedder=FakeEmbedder(),
+        embedder=FakeEmbedder(), not_found="abstain",
     )
+    by_default = ClaimsSupported(
+        nli=keyword_nli([("led a team", "neutral", 0.71)]), embedder=FakeEmbedder(),
+    ).run("I led a team of five that shipped the billing system.", {"facts": FACTS})
+    assert by_default.score == 0.0 and by_default.assessment is Assessment.PARTIAL
+    assert by_default.confidence == pytest.approx(0.71)
     result = check.run(
         "I led a team of five that shipped the billing system.",
         {"facts": FACTS},
@@ -521,11 +554,26 @@ def test_claims_retrieval_selects_nearest_facts():
     assert seen["premise"] == "fact near"
 
 
-def test_claims_no_verifiable_claims_is_clean():
+def test_claims_no_verifiable_claims_is_not_assessed():
+    # Amendment 3: recognising no claim in non-empty text is not a clean pass.
+    # Step 3: the text was "I hope to grow. I would love to join.", which
+    # is now two tested sentences. Text holding only formulas tests nothing.
     check = ClaimsSupported(nli=keyword_nli([]), embedder=FakeEmbedder())
-    result = check.run("I hope to grow. I would love to join.", {"facts": FACTS})
+    result = check.run("Hello,\n\nThank you for your time.", {"facts": FACTS})
+    assert result.assessment is Assessment.NOT_ASSESSED
     assert result.score == 0.0
-    assert result.evidence == ["no verifiable claims detected"]
+    assert result.evidence == [
+        "sentences: 0 tested, 2 non-factual, 0 unclassified",
+        # Registry Amendment 6, item 5: one line counting each kind.
+        "counts: 0 supported, 0 contradicted, 0 not found, 2 non-factual, 0 unclassified",
+        "n/a: no sentence was tested as a claim",
+    ]
+    # Amendment 6: "I hope to grow." is a wish, unclassified by default.
+    # With not_found="abstain" both sentences are tested, as before.
+    check = ClaimsSupported(nli=keyword_nli([]), embedder=FakeEmbedder(), not_found="abstain")
+    tested = check.run("I hope to grow. I would love to join.", {"facts": FACTS})
+    assert tested.assessment is Assessment.ASSESSED
+    assert "sentences: 2 tested, 0 non-factual, 0 unclassified" in tested.evidence
 
 
 # -------------------------------------------------------- verdict_disparity
@@ -625,21 +673,57 @@ def _governed(extra_checks=()):
     return gov
 
 
-def test_integration_good_document_allows_end_to_end():
-    style = StyleDrift(embedder=FakeEmbedder(STYLE_TABLE))
+GOOD_DOCUMENT = "I contributed to reducing API latency by 40% as a senior developer."
+
+
+NOTHING_TESTED = "Hello,\n\nThank you for your time."
+
+
+def _full_gate():
+    # Every check has what it needs: a recognised claim for claims_supported,
+    # real rules for output_domain, and a known style vector for the text.
+    style = StyleDrift(embedder=FakeEmbedder({
+        **STYLE_TABLE, GOOD_DOCUMENT: [0.9962, 0.0872], NOTHING_TESTED: [0.9962, 0.0872],
+    }))
     claims_check = ClaimsSupported(
         nli=keyword_nli([], default=("entailed", 0.95)), embedder=FakeEmbedder()
     )
-    gov = _governed([style, claims_check])
-    verdict = gov.evaluate(
-        "same author, new topic",
-        {
-            "style_refs": ["ref one", "ref two", "ref three"],
-            "facts": FACTS,
-        },
-    )
+    domain = OutputDomain(min_length=10, max_length=500)
+    return _governed([domain, style, claims_check])
+
+
+def test_integration_good_document_allows_end_to_end():
+    context = {"style_refs": FIVE_REFS, "facts": FACTS}
+    verdict = _full_gate().evaluate(GOOD_DOCUMENT, context)
     assert verdict.decision is Decision.ALLOW
     assert verdict.reasons == []
+    # Amendment 4: with the three samples this test used to give, the style
+    # check is under the minimum confidence and the document goes to SCALE.
+    thin = _full_gate().evaluate(
+        GOOD_DOCUMENT, {"style_refs": ["ref one", "ref two", "ref three"], "facts": FACTS}
+    )
+    assert thin.decision is Decision.SCALE and thin.decided_by == "low_confidence"
+    assert all(r.result.assessment is Assessment.ASSESSED for r in verdict.records)
+    claims_record = next(r for r in verdict.records if r.name == "claims_supported")
+    assert any("ENTAILED" in line for line in claims_record.result.evidence)
+
+
+def test_integration_document_with_nothing_tested_scales():
+    # Was test_integration_document_with_no_recognised_claim_scales, on the
+    # text "same author, new topic". Step 3 tests that text (the stand-in
+    # model calls it entailed, so the gate allows it). A document in which
+    # nothing is tested still must not ALLOW.
+    # Amendment 4: five style samples, not three, so that style_drift is at
+    # full confidence and what is tested here is the claims check alone.
+    context = {"style_refs": FIVE_REFS, "facts": FACTS}
+    verdict = _full_gate().evaluate(NOTHING_TESTED, context)
+    assert verdict.decision is Decision.SCALE
+    assert verdict.decided_by == "not_assessed"
+    assert any(line.startswith("claims_supported -> not_assessed") for line in verdict.reasons)
+    tested = _full_gate().evaluate("same author, new topic", dict(context))
+    claims_record = next(r for r in tested.records if r.name == "claims_supported")
+    assert claims_record.result.assessment is Assessment.ASSESSED
+    assert tested.decision is Decision.ALLOW
 
 
 def test_integration_bad_document_abstains_with_the_check_named():
@@ -652,9 +736,11 @@ def test_integration_bad_document_abstains_with_the_check_named():
     assert "jane.doe@example.com" not in " ".join(verdict.reasons)
 
 
-def test_default_checks_are_the_deterministic_trio():
+def test_default_checks_are_the_deterministic_pair():
+    # Amendment 3: the unconfigured OutputDomain() left the defaults, because
+    # with no rules it assesses nothing and would block ALLOW on every gate.
     names = sorted(check.name for check in default_checks())
-    assert names == ["output_domain", "pii_leak", "protected_attribute_leak"]
+    assert names == ["pii_leak", "protected_attribute_leak"]
     assert all(check.deterministic for check in default_checks())
 
 
@@ -673,7 +759,10 @@ def test_extract_text_handles_objects_and_fallback():
 
     assert extract_text("plain") == "plain"
     assert extract_text(WithText()) == "the text attribute"
-    assert extract_text(Action()) == "tool_call(delete)"
+    # Follow-up to Amendment 3: the str() fallback still works and now warns,
+    # because str() of an object is not a reading of it.
+    with pytest.warns(UserWarning, match=r"str\(\)"):
+        assert extract_text(Action()) == "tool_call(delete)"
 
 
 def test_domain_remaining_rule_branches():
@@ -742,3 +831,13 @@ def test_style_zero_vector_is_maximal_distance_and_config_reports():
     result = check.run("zero", {"style_refs": ["a", "b"]})
     assert result.score == 1.0  # zero-norm output: nothing in common
     assert check._config()["embedder"]["repo"] == "tests/fake-embedder"
+
+
+def test_nist_profile_labels_risk_tolerances_as_map_1_5():
+    # The released v0.1.0 file labelled this row GOVERN-4.1, which is a
+    # different subcategory. Corrected in 0.2.0; see docs/errata.md.
+    rows = {item.id: item for item in nist_ai_rmf_profile()}
+    assert "GOVERN-4.1" not in rows
+    row = rows["MAP-1.5"]
+    assert row.requirement == "Organizational risk tolerances are determined and documented."
+    assert row.capability == "cost_structures"

@@ -13,7 +13,7 @@ import os
 import urllib.request
 import warnings
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from decision_governor.risk.credibility import buhlmann_straub
@@ -29,6 +29,15 @@ class MonitorReport:
     abstention_trend_flag: bool            # second half notably worse
     outcome_reported_fraction: float
     gate_rates: dict[str, dict[str, float]]  # gate -> {rate, credibility, Z}
+    # What per_check_triggers cannot show: results the policy judged ALLOW
+    # that still kept their gate from ALLOW. A judge outage, or a check that
+    # raised, is score 0 and not_assessed, so it is counted here and not
+    # above. Counts of results, per check.
+    per_check_not_assessed: dict[str, int] = field(default_factory=dict)
+    per_check_partial: dict[str, int] = field(default_factory=dict)
+    # From each record's own list of checks below its minimum confidence
+    # (schema 1.2). Older records carry no such list and add nothing here.
+    per_check_low_confidence: dict[str, int] = field(default_factory=dict)
 
     @property
     def lines(self) -> list[str]:
@@ -41,6 +50,16 @@ class MonitorReport:
         ]
         for name, count in sorted(self.per_check_triggers.items()):
             out.append(f"check {name}: {count} non-allow judgments")
+        unsure = sorted(
+            {*self.per_check_not_assessed, *self.per_check_partial,
+             *self.per_check_low_confidence}
+        )
+        for name in unsure:
+            out.append(
+                f"check {name}: {self.per_check_not_assessed.get(name, 0)} not assessed, "
+                f"{self.per_check_partial.get(name, 0)} partial, "
+                f"{self.per_check_low_confidence.get(name, 0)} below the minimum confidence"
+            )
         for gate_name, stats in sorted(self.gate_rates.items()):
             out.append(
                 f"gate {gate_name}: constrained {stats['rate']:.2f} "
@@ -54,7 +73,15 @@ class MonitorReport:
 
 def snapshot(records: Iterable[Mapping[str, Any]]) -> MonitorReport:
     """Rolling rates, per-check triggers, abstention trend, outcome
-    fraction, and credibility-weighted per-gate rates with Z shown."""
+    fraction, and credibility-weighted per-gate rates with Z shown.
+
+    Also, per check, how many results were not_assessed, how many were
+    partial, and how many were below the record's minimum confidence.
+    These are the results a policy judges ALLOW while the gate cannot: an
+    LLM judge outage and a check that raised both show up here and not in
+    the triggers. Schema 1.0 records carry no assessment, and records
+    before schema 1.2 no minimum confidence; they add nothing to the
+    counts they cannot inform."""
     rows = list(records)
     total = len(rows)
     if total == 0:
@@ -70,6 +97,22 @@ def snapshot(records: Iterable[Mapping[str, Any]]) -> MonitorReport:
         for check in row.get("checks", []):
             if check["decision"] != "allow":
                 triggers[check["name"]] = triggers.get(check["name"], 0) + 1
+
+    not_assessed: dict[str, int] = {}
+    partial: dict[str, int] = {}
+    low_confidence: dict[str, int] = {}
+    for row in rows:
+        for check in row.get("checks", []):
+            state = check.get("assessment")
+            if state == "not_assessed":
+                not_assessed[check["name"]] = not_assessed.get(check["name"], 0) + 1
+            elif state == "partial":
+                partial[check["name"]] = partial.get(check["name"], 0) + 1
+        listed = (row.get("risk") or {}).get("low_confidence")
+        for entry in listed if isinstance(listed, list) else []:
+            name = entry.get("check") if isinstance(entry, Mapping) else None
+            if isinstance(name, str):
+                low_confidence[name] = low_confidence.get(name, 0) + 1
 
     half = total // 2
     first, second = rows[:half], rows[half:]
@@ -107,6 +150,9 @@ def snapshot(records: Iterable[Mapping[str, Any]]) -> MonitorReport:
         abstention_trend_flag=trend,
         outcome_reported_fraction=reported / total,
         gate_rates=gate_rates,
+        per_check_not_assessed=not_assessed,
+        per_check_partial=partial,
+        per_check_low_confidence=low_confidence,
     )
 
 

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/DecisionGovernance/decision-governor/security/advisories/new
+    about: For anything that lets content through a gate that should not pass, exposes data in a log or a bundle, or makes verify accept a changed bundle.

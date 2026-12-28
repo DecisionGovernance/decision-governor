@@ -5,12 +5,18 @@ type: software
 authors:
   - family-names: "Odingo"
     given-names: "Annette A."
-version: 0.1.0
-doi: 10.5281/zenodo.21852717
-date-released: 2026-08-08
+version: 0.2.0
+date-released: 2026-12-27
 license: Apache-2.0
 repository-code: "https://github.com/DecisionGovernance/decision-governor"
 abstract: >-
   Risk governance for AI outputs and actions: allow / scale / abstain
   verdicts decided by CVaR policies over user-defined cost structures,
   with auditable, independently re-verifiable governance decision records.
+# The DOI of version 0.2.0 is added here once Zenodo has minted it. Until
+# then the only archived version is 0.1.0, below, which has known defects
+# (see CHANGELOG.md and docs/errata.md).
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.21852717
+    description: "Version 0.1.0 and its technical report (archived August 2026)"

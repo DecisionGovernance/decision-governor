@@ -38,7 +38,7 @@ change wearing a disguise. Stop and follow the ceremony.
 
 **Layer 4 — Reference defaults (free).** Tunable values documented as
 placeholders: ThresholdPolicy's 0.25/0.60, scale_mitigation 0.3,
-ceiling_fraction 0.5, monitor cadences. Changeable with a one-line CHANGELOG
+ceiling_fraction 0.5, min_confidence 0.8, monitor cadences. Changeable with a one-line CHANGELOG
 entry and a reason; observable default changes ride a minor version.
 
 ## The frozen contracts, verbatim
@@ -46,7 +46,7 @@ entry and a reason; observable default changes ride a minor version.
 ### Decision (Layer 1)
 
 ALLOW ("allow") < SCALE ("scale") < ABSTAIN ("abstain"), strict severity
-order. This vocabulary is in a federal filing. It does not change. Ever.
+order. This vocabulary is frozen. It does not change. Ever.
 
 ### Check protocol + CheckResult (Layer 1)
 
@@ -55,9 +55,32 @@ Check: `name: str`, `deterministic: bool`, `run(output: Any, context: Mapping)
 documents. `deterministic` governs tighten-only treatment and is a property
 of the check's NATURE, never a configuration knob (see llm_judge: hardcoded
 False). CheckResult: `score: float [0,1]`, `confidence: float [0,1]`,
-`evidence: list[str]`; bounds enforced at construction.
+`evidence: list[str]`; bounds enforced at construction. Amendment 3 added a
+fourth field, last and defaulted: `assessment`, one of `assessed` (default),
+`partial`, `not_assessed`, `not_applicable`. Any other value is rejected.
+`not_applicable` is only for what a check can prove, with a test for each
+use. If in doubt, a check returns `not_assessed`. `str(output)` is never
+proof that an object was read, and neither is reading its `.text`: only a
+plain string, or structured data walked completely, is assessed. The HTML
+checks assess by allowlist, never by listing exceptions. The promise covers
+built-in checks; a custom check vouches for itself unless it sets the field.
+Amendment 4: `confidence` is never a factor of risk. A check that means
+"probably fine" lowers its score, not its confidence.
 
-### Decision record schema v1.0 (Layer 1, as extended pre-freeze by Amendment 2)
+### Decision record schema v1.2 (Layer 1; v1.0 as extended by Amendment 2, v1.1 by Amendment 3, v1.2 by Amendment 4)
+
+Schema 1.2 adds two required fields to the risk block: `min_confidence`, and
+`low_confidence`, a list naming every selected check below the minimum with
+its confidence and the minimum. It adds `low_confidence` to the `decided_by`
+vocabulary. The version also states the risk rule: 1.0 and 1.1 records were
+decided with score times confidence and must keep verifying that way; 1.2
+records with the score alone.
+
+Schema 1.1 adds a required `assessment` to every check entry and
+`not_assessed` to the `decided_by` vocabulary. Schema 1.0 bundles must keep
+verifying under the 1.0 rules and are never read as assessed. A bundle is
+single-version. The 1.0 field list follows.
+
 
 Fields: record_id, schema_version, timestamp, gate, checks[] (name, score,
 confidence, deterministic, evidence, describe-reference), risk {policy,
@@ -73,6 +96,10 @@ context_digest is sha256 of canonical JSON; RAW CONTEXT IS NEVER STORED.
 the engine computes D_det = judge_gate(deterministic records only) and
 D_all = judge_gate(all records) and takes the severity max of both plus the
 per-check composition. Policies judge; ONLY the engine composes.
+Amendment 4: a policy may declare `min_confidence` in [0, 1]; one that
+declares none gets `DEFAULT_MIN_CONFIDENCE` (0.8). The built-in policies
+judge the score alone. `Verdict` carries `min_confidence`, last and
+defaulted.
 
 ## The composition invariants (Layer 2 — the project's spine)
 
@@ -86,6 +113,22 @@ per-check composition. Policies judge; ONLY the engine composes.
 4. Aggregate tighten-only: max(D_det, D_all) is enforced by the ENGINE so
    even an adversarial policy cannot use a learned record's presence to relax
    a verdict (regression fixture: EvilPolicy).
+
+5. Unassessed is not passed (Amendment 3): ALLOW needs at least one
+   deterministic check whose result is `assessed`, and no selected check whose
+   result is `partial` or `not_assessed`. Otherwise the least strict verdict
+   is SCALE. `decided_by` is `not_assessed` only when this clause turned an
+   ALLOW into a SCALE; with no assessed deterministic check it stays
+   `ceiling`. `instrumentation/_recompute.py` applies the clause in its own
+   code.
+
+6. Confidence can only tighten (Amendment 4): risk is the score alone, in
+   both policies and in `_recompute.py` for schema 1.2. ALLOW needs every
+   selected check, deterministic or learned, at or above the policy's
+   minimum confidence; otherwise the least strict verdict is SCALE.
+   `decided_by` is `low_confidence` only when this clause turned an ALLOW
+   into a SCALE, and `not_assessed` wins when both clauses apply. Lowering
+   any confidence never gives a more permissive verdict.
 
 These are verified by Hypothesis property tests (~200 examples per law).
 If your change makes any property test fail, the change is wrong, not the

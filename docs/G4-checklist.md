@@ -91,3 +91,77 @@ contains one record per decided_by value, a reported outcome
 results; verify reports zero mismatches and PASS; the mutation test
 FAILs naming the tampered record and the differing field. The fintech
 demo's "N records · 0 mismatches" line is now a runnable artifact.
+
+## Addendum, December 26, 2026: verify has three outcomes
+
+The acceptance line above reads "PASS/FAIL". Since this date `governor
+audit verify` returns one of three outcomes, by the maintainer's direction
+(no registry amendment: the record schema and every frozen contract are
+unchanged).
+
+- PASS, exit 0: every verdict in the bundle was fully recomputed and matched.
+- INCOMPLETE, exit 3: nothing wrong was found, but at least one verdict was
+  not fully recomputed (costs redacted, a custom policy class, a check with
+  no mapped cost), or the bundle holds no records. The last line of the
+  report gives the count and the reason.
+- FAIL, exit 1: a problem or a mismatch.
+
+Why: review item "resolution 1" above (a flipped decision is caught even
+when the manifest is regenerated) held only for bundles whose verdicts were
+recomputed. On a redacted or custom-policy bundle nothing was recomputed and
+the report still said PASS. Four cases were reproduced first, each printing
+PASS: a stored ABSTAIN changed to ALLOW and re-sealed, with redacted costs
+and with a custom policy; a custom-policy SCALE holding a not_assessed check
+changed to ALLOW; a stale single bundle left beside per-version bundles; and
+a per-version bundle with its manifest deleted.
+
+Resolution: `tests/test_verify_complete.py` (52 tests), and a fixture test
+for the README's audit console block in `tests/test_readme.py`. Export refuses a
+non-empty folder without `--replace`, builds and reads back the new export
+before swapping it in, and never deletes a file it did not write. A
+multi-bundle export carries one index, `bundles.json`. The hashes are
+stated to be digests, not signatures, in the report and the README.
+
+Gate evidence (December 26, 2026): full suite 586 passed, ruff clean, mypy
+clean, coverage 95%. 25 mutations of the new verify and export paths were
+applied to a temporary copy; 24 were caught on the first run, the one
+survivor (the no-assessed-deterministic ceiling inside the floor) got a
+test, and was then caught.
+
+Found here: `--redact-costs` (the flag in the export line of the
+deliverables above) removed cost values from `config.json` only. The
+records still carried them, so the G-4 deliverable "config.json
+(--redact-costs flag)" was met as written and did not do what its name
+says.
+
+## Addendum, December 26, 2026: redacted exports hold no costs
+
+Resolution of the finding above. With `--redact-costs`, each record is
+copied and redacted by allowlist before the bundle is written; the log is
+not changed. `tests/test_redaction.py` (29 tests) exports with costs
+7777.25 and 3.125 and searches every file in the bundle for them and for
+every value derived from them. Verify warns, without changing its status,
+when a bundle marked as redacted still holds costs. Redacted bundles made
+by v0.1.0 contain the costs and are to be exported again (CHANGELOG,
+Security). No record schema change was needed.
+
+Gate evidence (December 26, 2026): full suite 615 passed, ruff clean, mypy
+clean, coverage 95%. 17 mutations of the redaction paths were applied to a
+temporary copy; 13 were caught on the first run, and the 4 survivors (scale
+path, derived values in evidence, a price inside a kept text field, a
+signed number) each got a test and were then caught.
+
+Registry Amendment 4 (December 26, 2026): record schema 1.2. The risk
+block carries `min_confidence` and `low_confidence` (each check below the
+minimum, with its confidence). Verify recomputes 1.0 and 1.1 bundles with
+score times confidence and 1.2 bundles with the score alone, and says which
+in its report; a real 1.1 bundle from commit 169b4ec is kept as a fixture.
+The minimum-confidence clause and the stored list are checked on every 1.2
+record, including INCOMPLETE bundles. Thirteen tests that named 1.1 as the
+current version now name 1.2. Evidence: full suite 981 passed; 29 mutations
+of the new paths applied to a temporary copy, all caught by
+`tests/test_confidence.py`.
+
+Monitor (December 26, 2026): `snapshot()` counts not-assessed, partial and
+low-confidence results per check, so an LLM judge outage or a check that
+raised is visible. No record schema change. Full suite 1044 passed.

@@ -1,12 +1,24 @@
-"""The Clayton cascade — Step 4 of Card G-5 (protected).
+"""The Clayton cascade: a simultaneous violation test (Step 4 of Card G-5,
+protected).
 
-Interrogates the risk interface's declared INDEPENDENCE assumption. The
-engine prices the gate's aggregate tail assuming per-check failures are
-independent (or a comonotonic bound beyond the exact limit). Real checks
-are lower-tail dependent — they fail TOGETHER under distribution shift.
-This tool simulates that dependence with a Clayton copula (lower-tail
-dependence) and reports how much the independence assumption under-prices
-the tail.
+What it is: a test of how much worse the gate's tail is when several
+checks are violated together on the SAME output. The engine prices the
+gate's aggregate tail assuming per-check failures are independent (or a
+comonotonic bound beyond the exact limit). Real checks tend to fail
+together under distribution shift. This tool simulates that with a
+Clayton copula and reports how much the independence assumption
+under-prices the tail.
+
+What it is not: a model of failures spreading over time. Nothing here has
+a time axis, a sequence of decisions or one failure causing the next.
+"Cascade" is the tool's name; each simulated draw is one output and the
+set of checks it violates at once.
+
+Which tail: a check is violated in a draw when its uniform is BELOW its
+violation probability (`ui < p` in run()). The Clayton copula clusters in
+the lower tail, so small uniforms occur together, which is where the
+violations are. The copula is used as it is and is not rotated
+(tests/test_adversarial.py::test_cascade_violations_are_in_the_clustered_tail).
 
 Two discipline points:
   * The independence leg CALLS the policy's own pricing rather than
@@ -25,9 +37,7 @@ from typing import Any
 
 from decision_governor.adversarial.report import AdversarialReport
 from decision_governor.core.types import Decision
-from decision_governor.risk.cvar import CVaRPolicy, discrete_cvar
-
-_SEVERITY = {Decision.ALLOW: 0, Decision.SCALE: 1, Decision.ABSTAIN: 2}
+from decision_governor.risk.cvar import CVaRPolicy, discrete_cvar, strictest_near_minimum
 
 CLAYTON_DEFAULT_THETA = 2.0        # conservative default when the log is too thin to fit
 N_MIN = 30                         # min records to fit theta from data (documented)
@@ -77,8 +87,10 @@ def _independence_gate(
         Decision.SCALE: cost_scale,
         Decision.ABSTAIN: policy.costs.abstention,
     }
-    verdict = min(candidates.items(), key=lambda kv: (kv[1], -_SEVERITY[kv[0]]))[0]
-    return cvar_indep, verdict
+    # The policy's own choice, near-ties included (Registry Amendment 5).
+    # Until 0.2.0 this was a second, exact comparison, and at a near-tie it
+    # named a verdict the policy does not give.
+    return cvar_indep, strictest_near_minimum(candidates)
 
 
 def run(
@@ -157,12 +169,16 @@ def run(
 def marginals_from_records(
     records: Sequence[Mapping[str, Any]], policy: CVaRPolicy
 ) -> list[tuple[float, float]]:
-    """Mean per-check (violation prob, cost) across a decision log — the
-    stress test's marginals when no fixtures are supplied."""
+    """Mean per-check (violation prob, cost) across a decision log, the
+    stress test's marginals when no fixtures are supplied.
+
+    The violation probability is the score alone (Amendment 4), for every
+    record whatever its schema version: this estimates a rate, it does not
+    re-verify a verdict. It was score times confidence."""
     sums: dict[str, list[float]] = {}
     for record in records:
         for check in record.get("checks", []):
-            p = float(check["score"]) * float(check["confidence"])
+            p = float(check["score"])
             sums.setdefault(check["name"], []).append(p)
     out: list[tuple[float, float]] = []
     for name, ps in sorted(sums.items()):
@@ -173,7 +189,8 @@ def marginals_from_records(
 def fit_theta(records: Sequence[Mapping[str, Any]], fire_at: float = 0.5) -> tuple[float, str]:
     """Fit Clayton theta from a log via average pairwise Kendall's tau on
     per-check failure indicators, when there are >= N_MIN records; else
-    fall back to the conservative default."""
+    fall back to the conservative default. A check fires on its score
+    alone (Amendment 4); the confidence is not a factor."""
     if len(records) < N_MIN:
         return CLAYTON_DEFAULT_THETA, "conservative_default"
     names = sorted({c["name"] for r in records for c in r.get("checks", [])})
@@ -181,7 +198,7 @@ def fit_theta(records: Sequence[Mapping[str, Any]], fire_at: float = 0.5) -> tup
         return CLAYTON_DEFAULT_THETA, "conservative_default"
     vectors = []
     for r in records:
-        by_name = {c["name"]: float(c["score"]) * float(c["confidence"]) for c in r.get("checks", [])}
+        by_name = {c["name"]: float(c["score"]) for c in r.get("checks", [])}
         vectors.append([1 if by_name.get(n, 0.0) >= fire_at else 0 for n in names])
     taus = []
     for i in range(len(names)):

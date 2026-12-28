@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from typing import Any
 
 from decision_governor.core.errors import GovernorError
+from decision_governor.core.policy import DEFAULT_MIN_CONFIDENCE, checked_min_confidence
 from decision_governor.core.results import CheckRecord
 from decision_governor.core.types import CheckResult, Decision
 from decision_governor.risk.costs import CostStructure
@@ -13,6 +14,25 @@ from decision_governor.risk.credibility import CredibilityEstimate
 _SEVERITY = {Decision.ALLOW: 0, Decision.SCALE: 1, Decision.ABSTAIN: 2}
 
 RateProvider = Callable[[Mapping[str, Any]], "CredibilityEstimate | None"]
+
+# Registry Amendment 5. Two verdict costs closer than this, relative to the
+# larger of the two, are a tie, and a tie goes to the stricter verdict. The
+# costs are sums and products of floats: the same price worked out in a
+# different order differs in the last digit, and an exact comparison then
+# lets that digit choose the verdict. This is not a risk threshold and is
+# not tuned: it only says how close two floats must be to count as equal.
+NEAR_TIE_REL_TOL = 1e-9
+
+
+def strictest_near_minimum(candidates: Mapping[Decision, float]) -> Decision:
+    """The cheapest verdict; among verdicts whose cost is within
+    NEAR_TIE_REL_TOL of the cheapest, the strictest."""
+    least = min(candidates.values())
+    tied = [
+        decision for decision, cost in candidates.items()
+        if cost - least <= NEAR_TIE_REL_TOL * max(abs(cost), abs(least))
+    ]
+    return max(tied, key=lambda decision: _SEVERITY[decision])
 
 
 class UnmappedCheck(GovernorError):
@@ -29,10 +49,11 @@ class UnmappedCheck(GovernorError):
 
 
 def expected_loss(result: CheckResult, cost: float) -> float:
-    """score x confidence x cost: the expected loss contribution if the
-    action executes. Score is violation likelihood, confidence weights
-    how much the estimate is worth, cost converts to domain units."""
-    return result.score * result.confidence * cost
+    """score x cost: the expected loss contribution if the action
+    executes. Score is violation likelihood, cost converts to domain
+    units. The confidence is not a factor (Amendment 4): it used to be,
+    and a less certain result then looked cheaper."""
+    return result.score * cost
 
 
 def bernoulli_cvar(p: float, cost: float, alpha: float) -> float:
@@ -93,9 +114,10 @@ class CVaRPolicy:
     ALLOW" property stays provable rather than accidentally true. The
     risk block records which kind of "no" fired via allow_barred_by_ceiling.
 
-    Ties break toward the SAFER verdict — a policy indifferent between
+    Ties break toward the SAFER verdict: a policy indifferent between
     ALLOW and SCALE must SCALE; that is CVaR's asymmetry expressed at the
-    boundary.
+    boundary. Since Registry Amendment 5 a tie is two costs within
+    NEAR_TIE_REL_TOL of each other, not only two equal floats.
 
     judge() prices one check; judge_gate() prices the gate. Per-check
     judging alone cannot see aggregate exposure (two checks each cheap
@@ -116,6 +138,10 @@ class CVaRPolicy:
     to the unadjusted baseline, never below it. The adjustment factor is
     written into context["risk"] (when the context mapping is mutable, as
     the engine's is) so no verdict is influenced by an invisible number.
+
+    min_confidence (Amendment 4): the least confidence a selected check
+    may report and still be beside an ALLOW. The engine applies it; it is
+    not part of any price here, and risk is the score alone.
     """
 
     # Exact enumeration is $2^k$ in active checks. Beyond this limit, use
@@ -133,6 +159,7 @@ class CVaRPolicy:
         scale_friction: float = 0.5,
         ceiling_fraction: float = 0.5,
         rate_provider: RateProvider | None = None,
+        min_confidence: float = DEFAULT_MIN_CONFIDENCE,
     ) -> None:
         if costs is None:
             raise ValueError(
@@ -166,6 +193,7 @@ class CVaRPolicy:
         self.scale_friction = scale_friction
         self.ceiling_fraction = ceiling_fraction
         self.rate_provider = rate_provider
+        self.min_confidence = checked_min_confidence(min_confidence)
 
     def _cost_for(self, check_name: str) -> float:
         cost_name = self.cost_map.get(check_name, self.default_cost)
@@ -186,7 +214,7 @@ class CVaRPolicy:
         self, check_name: str, result: CheckResult, context: Mapping[str, Any]
     ) -> Decision:
         c_err = self._cost_for(check_name)
-        p_raw = result.score * result.confidence
+        p_raw = result.score
         factor = self._adjustment_factor(context)
         p = min(1.0, p_raw * factor)
 
@@ -205,10 +233,8 @@ class CVaRPolicy:
         if not allow_barred:
             candidates[Decision.ALLOW] = cost_allow
 
-        # argmin; ties break toward the safer (higher-severity) verdict.
-        decision = min(
-            candidates.items(), key=lambda kv: (kv[1], -_SEVERITY[kv[0]])
-        )[0]
+        # argmin; ties and near-ties go to the safer (higher-severity) verdict.
+        decision = strictest_near_minimum(candidates)
 
         if isinstance(context, MutableMapping):
             risk_block: dict[str, Any] = context.setdefault("risk", {})
@@ -266,7 +292,7 @@ class CVaRPolicy:
         items: list[tuple[float, float]] = []
         for record in records:
             c_err = self._cost_for(record.name)
-            p = min(1.0, record.result.score * record.result.confidence * factor)
+            p = min(1.0, record.result.score * factor)
             items.append((p, c_err))
 
         cvar_gate, exact = self._aggregate_tail(items)
@@ -280,9 +306,7 @@ class CVaRPolicy:
             Decision.SCALE: cost_scale,
             Decision.ABSTAIN: cost_abstain,
         }
-        decision = min(
-            candidates.items(), key=lambda kv: (kv[1], -_SEVERITY[kv[0]])
-        )[0]
+        decision = strictest_near_minimum(candidates)
 
         if isinstance(context, MutableMapping):
             risk_block: dict[str, Any] = context.setdefault("risk", {})

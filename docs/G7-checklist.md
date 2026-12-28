@@ -227,3 +227,12 @@ records; prompt-variant and scenario provenance differ per record by
 design, which is what lets the bundle substantiate its own labels. All
 ten verdicts ABSTAIN. Full matrix, per-record ids and findings:
 `fq_pilot/RUN_RECORD.md` @ `80d555b5`.
+
+Registry Amendment 4 (December 26, 2026), LLM judge: a degraded result is
+score 0, confidence 0, `not_assessed` (was 1.0 and 0.3), so its gate is
+SCALE at least and never ALLOW. Looser than before where a policy turned
+0.30 into ABSTAIN: `CVaRPolicy` with the judge's cost at least 1.67 times
+abstention (the pilot's 100 against 3), and `ThresholdPolicy` with
+`abstain_at` at or below 0.30. A verdict object quoted from the output is
+no longer read as the judge's answer. Every evidence line the judge stores
+is masked. The pilot's recorded run predates this and is not affected.

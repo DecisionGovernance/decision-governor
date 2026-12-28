@@ -1,0 +1,61 @@
+{
+  "note": "sha256 digests per benchmark version. config_sha256 is over the canonical JSON of config.json; file digests are over raw bytes. Add a new version entry; never edit an existing one.",
+  "versions": {
+    "1.0.0": {
+      "config_sha256": "38daa8243f682faeb1958518d01920a41b7f938b200d92d7654080449fd767f6",
+      "files": {
+        "set_a_claims.jsonl": "117f767049efb2682d9322c11696e82a02a72bd478d297911cdb9ab6ef8e49f5",
+        "set_b_unassessed.jsonl": "a90e627a68947b3cc1bc7afa305089bbf1b8a3154db144effc8862d130af42f5",
+        "heldout_v0.2.jsonl": "d6b9b14d5f971359e44c1bdedf68fca6feb04ff8f9a4c9c73c04748c6ecca1c8"
+      }
+    },
+    "1.1.0": {
+      "config_sha256": "fef3000182462dfbf65b6584e7cff6e90f18b3de157d48be69bf3c9898298200",
+      "files": {
+        "set_a_claims.jsonl": "704fdd92363fb30cce95d0a60315c9f56ab3d10c4ab6643a65da19f14476c404",
+        "set_b_unassessed.jsonl": "985e4321d1eed47c7339fb330a770f94d0f20cdce1d802a91e19c7c53100d674",
+        "heldout_v0.2.jsonl": "d6b9b14d5f971359e44c1bdedf68fca6feb04ff8f9a4c9c73c04748c6ecca1c8"
+      }
+    },
+    "1.2.0": {
+      "config_sha256": "676cd07e462d68461432a5aaba584b60cb72df6cf49ed65b625b161fecf0675c",
+      "files": {
+        "set_a_claims.jsonl": "704fdd92363fb30cce95d0a60315c9f56ab3d10c4ab6643a65da19f14476c404",
+        "set_b_unassessed.jsonl": "985e4321d1eed47c7339fb330a770f94d0f20cdce1d802a91e19c7c53100d674",
+        "heldout_v0.2.jsonl": "15325cd40e4bbb43e03e27c52b2e5d4d1c1f6781e3673b8a03ba09643abe404a"
+      }
+    },
+    "1.3.0": {
+      "config_sha256": "4beaa440495f14db31f4198e8ab668e1fd69b4d424eb10f79b5f422d7e702b28",
+      "files": {
+        "set_a_claims.jsonl": "704fdd92363fb30cce95d0a60315c9f56ab3d10c4ab6643a65da19f14476c404",
+        "set_b_unassessed.jsonl": "3b3cb251a847235b19dafd1f5469464070c78de51784b49b130beaf0b5efff01",
+        "heldout_v0.2.jsonl": "15325cd40e4bbb43e03e27c52b2e5d4d1c1f6781e3673b8a03ba09643abe404a"
+      }
+    },
+    "1.4.0": {
+      "config_sha256": "576eac20bc047c7f2b3fa80f0c908856b6436439e25f99db93ab0469232f50b8",
+      "files": {
+        "set_a_claims.jsonl": "704fdd92363fb30cce95d0a60315c9f56ab3d10c4ab6643a65da19f14476c404",
+        "set_b_unassessed.jsonl": "b52bc444d0a2ab2058f971d0aeffebf8423a7ca09dc735890c76e54773f94858",
+        "heldout_v0.2.jsonl": "15325cd40e4bbb43e03e27c52b2e5d4d1c1f6781e3673b8a03ba09643abe404a"
+      }
+    },
+    "1.5.0": {
+      "config_sha256": "d5a73e3bf01ca53a7e300ed118357089d73cb48af071ae919b0b466bc93173bb",
+      "files": {
+        "set_a_claims.jsonl": "0b233418d3aa65064bd2a1a33047b60cf5d1e01d15fdbf42744abe636c9a2e28",
+        "set_b_unassessed.jsonl": "b52bc444d0a2ab2058f971d0aeffebf8423a7ca09dc735890c76e54773f94858",
+        "heldout_v0.2.jsonl": "15325cd40e4bbb43e03e27c52b2e5d4d1c1f6781e3673b8a03ba09643abe404a"
+      }
+    },
+    "1.6.0": {
+      "config_sha256": "7ad7c897c103708fc3384ee526422f19d804842ad1662afb3801f79c10837558",
+      "files": {
+        "set_a_claims.jsonl": "83e5ae1f8e72f698894c4efe59fc9e0f784da1a68a02b6638ef8968bcd315f10",
+        "set_b_unassessed.jsonl": "b52bc444d0a2ab2058f971d0aeffebf8423a7ca09dc735890c76e54773f94858",
+        "heldout_v0.2.jsonl": "15325cd40e4bbb43e03e27c52b2e5d4d1c1f6781e3673b8a03ba09643abe404a"
+      }
+    }
+  }
+}

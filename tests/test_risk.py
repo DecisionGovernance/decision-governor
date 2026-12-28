@@ -198,9 +198,10 @@ def test_bernoulli_cvar_closed_form_and_expected_loss():
     assert bernoulli_cvar(0.05, 100.0, 0.05) == 100.0  # tail entirely loss
     assert bernoulli_cvar(1.0, 100.0, 0.05) == 100.0
     assert round(bernoulli_cvar(0.025, 100.0, 0.05), 6) == 50.0
-    # CVaR at alpha = 1 is the plain expected loss.
+    # CVaR at alpha = 1 is the plain expected loss. Amendment 4: expected
+    # loss is score x cost; this asserted 0.3 x 0.5 x 100 = 15 before.
     result = CheckResult(score=0.3, confidence=0.5)
-    assert bernoulli_cvar(0.15, 100.0, 1.0) == expected_loss(result, 100.0)
+    assert bernoulli_cvar(0.3, 100.0, 1.0) == expected_loss(result, 100.0) == 30.0
     # discrete_cvar agrees with the Bernoulli closed form.
     assert discrete_cvar({100.0: 0.05, 0.0: 0.95}, 0.05) == 100.0
     assert round(discrete_cvar({100.0: 0.025, 0.0: 0.975}, 0.05), 6) == 50.0

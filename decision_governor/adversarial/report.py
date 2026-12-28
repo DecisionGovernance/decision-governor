@@ -12,9 +12,35 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from decision_governor.core.types import Decision
 from decision_governor.instrumentation.canonical import canonical_bytes, sha256_hex
 
 TOOLS = ("injection", "shift", "cascade", "calibration")
+
+
+def decision_of(answer: Any) -> Decision:
+    """A target's decision as a Decision, before anything compares it.
+
+    A target is any callable that returns a verdict, so its decision may be
+    the string "allow" (a gate behind an HTTP API) and not the Decision
+    object. Compared with `is`, such an answer was never ALLOW and never
+    equal to another one. A string naming a decision is converted; anything
+    else is refused, naming its type and not its value.
+    """
+    if isinstance(answer, Decision):
+        return answer
+    if isinstance(answer, str):
+        try:
+            return Decision(answer)
+        except ValueError:
+            raise ValueError(
+                "the target returned a decision that is a string naming no decision "
+                "(expected allow, scale or abstain)"
+            ) from None
+    raise TypeError(
+        f"the target returned a decision of type {type(answer).__name__}, not a "
+        "Decision or the name of one"
+    )
 
 
 @dataclass(frozen=True)
